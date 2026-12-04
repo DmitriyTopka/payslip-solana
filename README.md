@@ -37,7 +37,9 @@ Variables in `.env.example`, all optional:
 | `SOLANA_RPC_ACCOUNTS` | RPC for `getTokenAccountsByOwner`, which publicnode blocks. Default `https://api.mainnet-beta.solana.com`. |
 | `DEMO_WALLET` | Address behind the "Try a demo wallet" link. Hidden when empty. |
 
-API responses are cached in memory and in `.cache/` so a repeated statement does not call the APIs again.
+API responses are cached in memory and in `.cache/`. A repeated statement reuses them: past prices and transactions never change, so they are not fetched again. Prices from the last hour, today's rates and the list of transactions for a period that ends today are refreshed after 5 to 10 minutes.
+
+A statement covers a fixed set: the newest 300 transactions of the period. It is shown only when every one of them is read and priced, so the same request gives the same total. If that takes longer than 25 seconds, or a price source is briefly down, the API answers 202 "still computing" and the page asks again; the work done so far is kept.
 
 ## How Coingecko API is used
 
@@ -64,7 +66,7 @@ Every statement lists the endpoints it used under the table, and each row links 
 - Not tax advice. Values are estimates for your own records.
 - It does not prove where the money came from. A sender address is not a person.
 - Only UAH has an official central bank rate (NBU). Other currencies use the CoinGecko market rate, and the screen says so.
-- One statement reads at most 40 pages of signatures (wallet first, then token accounts, stablecoins and larger balances first), 300 transactions, and prices at most 60 payments within 25 seconds. A busy wallet gets a partial statement marked as such; running it again continues from cache.
+- One statement covers the newest 300 transactions of the period, reading at most 40 pages of signatures (wallet first, then token accounts, stablecoins and larger balances first). USDC and USDT are priced in one batch for the whole period; other tokens are limited to 60 payments per statement. If the scan is cut, the screen says which dates are covered.
 - Pool volume and price of a token that is not listed on CoinGecko can be pumped by its owner. Such a token is kept only if its pool traded in at least 3 separate hours of the day before the payment. The market total includes it at market price and says so; the realisable total caps it at 2% of that day's pool volume. A low GeckoTerminal trust score shows a warning on the row.
 - A price more than 60 minutes away from the payment is not used: the row says "Not priced" instead of guessing.
 - "Realisable" is a rule of thumb (2% of the day's pool volume), not a quote.

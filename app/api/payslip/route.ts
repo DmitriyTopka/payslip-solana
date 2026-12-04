@@ -8,8 +8,8 @@ export const maxDuration = 300;
 const ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-// Simple in-memory limit: 10 statements per minute per client IP.
-const RATE_LIMIT = 10;
+// Simple in-memory limit per client IP and minute.
+const RATE_LIMIT = 30; // "computing" answers are retried by the page, so allow a few more
 const WINDOW_MS = 60_000;
 const hits = new Map<string, number[]>();
 function allow(ip: string) {
@@ -70,7 +70,9 @@ export async function GET(req: Request) {
   running++;
   runningByIp.add(ip);
   try {
-    return Response.json(await buildPayslip(address, from, to, currency, req.signal));
+    const result = await buildPayslip(address, from, to, currency, req.signal);
+    // 202: not every covered transaction is priced yet; the same request continues from cache.
+    return Response.json(result, { status: result.status === "computing" ? 202 : 200 });
   } catch (e) {
     safeLog(e);
     if (e instanceof BudgetError && e.kind === "aborted") return bad("Request cancelled.", 499);

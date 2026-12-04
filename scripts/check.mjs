@@ -115,8 +115,11 @@ test("low trust score warns but does not exclude", () => {
   assert.deepEqual(rowWarnings(55), []);
   assert.deepEqual(rowWarnings(null), []);
 });
-test("candles older than 24 h do not count as volume", () => {
+test("only candles closed before the payment and within 24 h count as volume", () => {
   assert.equal(historyFromCandles([[T - 30 * 3600, 1, 1, 1, 1, 5000]], T).volume24hUsd, 0);
+  // the hour that contains the payment is not closed yet: it does not count
+  const open = historyFromCandles([...hourly([400, 400, 400]), [T - 600, 1, 1, 1, 1, 90000]], T);
+  assert.equal(open.volume24hUsd, 1200);
 });
 
 test("request budget: child calls count against the parent, abort stops work", () => {
@@ -132,55 +135,85 @@ test("request budget: child calls count against the parent, abort stops work", (
   assert.throws(() => new Budget(100, -1).spend(), (e) => e.kind === "deadline");
 });
 
-// Full statement against a mocked network: a failing price source must give "not priced", never "excluded".
+// Full statement against a mocked network.
+// A temporary failure answers "computing" (retry), a permanent 4xx gives "not priced", a real 404 excludes,
+// and a repeat from cache gives exactly the same statement.
 {
-  const { registerHooks } = await import("node:module");
   const { mkdtempSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const path = await import("node:path");
-  // lib files import each other without extensions (bundler style): add ".ts" for Node.
-  registerHooks({
-    resolve(spec, ctx, next) {
-      if (spec.startsWith(".") && !path.extname(spec) && ctx.parentURL?.includes("/lib/")) return next(spec + ".ts", ctx);
-      return next(spec, ctx);
-    },
-  });
   process.env.PAYSLIP_FAST_HTTP = "1";
   process.env.PAYSLIP_CACHE_DIR = mkdtempSync(path.join(tmpdir(), "payslip-check-"));
   delete process.env.COINGECKO_API_KEY;
   const { buildPayslip, SOURCE_UNAVAILABLE } = await import("../lib/payslip.ts");
-  const tx = fx.txs.incoming_usdc_to_ata_via_relayer;
   const realFetch = globalThis.fetch;
-  const mockFetch = (gtStatus) => async (url, init) => {
+  const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  const baseTx = fx.txs.incoming_usdc_to_ata_via_relayer;
+  // Same transfer for a separate wallet, signature and (optionally) mint, so scenarios do not share cache.
+  const variant = (tag, mint = fx.usdc) => {
+    const wallet = ("Wallet" + tag).padEnd(43, "W");
+    const tx = JSON.parse(JSON.stringify(baseTx).replaceAll(fx.usdc, mint).replaceAll(W, wallet).replaceAll("sigAta", "sig" + tag));
+    return { tx, wallet };
+  };
+
+  // gt: status for onchain calls, or "ok" for a healthy network.
+  const mock = (tx, gt) => async (url, init) => {
     const u = String(url);
-    const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
     if (init?.body) {
       const { method } = JSON.parse(init.body);
       if (method === "getTokenAccountsByOwner") return json({ result: { value: [] } });
-      if (method === "getSignaturesForAddress") return json({ result: [{ signature: "sigAta", blockTime: T, err: null }] });
+      if (method === "getSignaturesForAddress") return json({ result: [{ signature: tx.transaction.signatures[0], blockTime: T, err: null }] });
       if (method === "getTransaction") return json({ result: { ...tx, blockTime: T } });
     }
-    if (u.includes("geckoterminal") || u.includes("/onchain/")) return json({ errors: [{ title: "x" }] }, gtStatus);
+    if (u.includes("geckoterminal") || u.includes("/onchain/")) {
+      if (gt !== "ok") return json({ errors: [{ title: "x" }] }, gt);
+      if (u.includes("/info")) return json({ data: { attributes: { symbol: "USDC", name: "USD Coin", coingecko_coin_id: "usd-coin", gt_score: 90 } } });
+      if (u.includes("/pools")) return json({ data: [] });
+    }
+    if (u.includes("/market_chart/range")) return json({ prices: [[(T - 1800) * 1000, 0.9998], [(T + 1800) * 1000, 1.0001]] });
+    if (u.includes("/coins/usd-coin/history")) return json({ market_data: { current_price: { usd: 0.9998, uah: 41.2 } } });
+    if (u.includes("bank.gov.ua")) return json([{ rate: 41.1 }]);
     return json({}, 500);
   };
-  const runWith = async (gtStatus) => {
-    globalThis.fetch = mockFetch(gtStatus);
+  const run = async (fetchImpl, wallet) => {
+    globalThis.fetch = fetchImpl;
     try {
-      return await buildPayslip(W, "2025-11-19", "2025-11-21", "UAH");
+      return await buildPayslip(wallet, "2025-11-19", "2025-11-21", "UAH");
     } finally {
       globalThis.fetch = realFetch;
     }
   };
-  for (const status of [429, 503, 400]) {
-    const r = await runWith(status);
-    test(`price source answering ${status} gives "not priced, retry", not excluded`, () => {
-      assert.equal(r.rows.length, 1);
-      assert.equal(r.rows[0].status, "not_priced");
-      assert.equal(r.rows[0].reason, SOURCE_UNAVAILABLE);
-      assert.equal(r.totals.marketIncomplete, true);
+
+  for (const status of [429, 503]) {
+    const v = variant(String(status), "Mint" + status);
+    const r = await run(mock(v.tx, status), v.wallet);
+    test(`price source answering ${status} gives "still computing, retry", no total`, () => {
+      assert.equal(r.status, "computing");
+      assert.equal(r.totals, undefined);
     });
   }
-  const nf = await runWith(404);
+  const v400 = variant("400", "Mint400");
+  const r400 = await run(mock(v400.tx, 400), v400.wallet);
+  test('price source answering 400 gives a final "not priced" row, not excluded', () => {
+    assert.equal(r400.status, "ready");
+    assert.equal(r400.rows[0].status, "not_priced");
+    assert.equal(r400.rows[0].reason, SOURCE_UNAVAILABLE);
+    assert.equal(r400.totals.marketIncomplete, true);
+  });
+
+  const vok = variant("ok");
+  const first = await run(mock(vok.tx, "ok"), vok.wallet);
+  const again = await run(async () => { throw new Error("network must not be used"); }, vok.wallet);
+  test("a repeat from cache gives the same statement to the kopek", () => {
+    assert.equal(first.status, "ready");
+    assert.equal(first.totals.counts.ok, 1);
+    assert.equal(first.totals.market, Math.round(40 * 0.9998 * (41.2 / 0.9998) * 100) / 100); // depeg counted once
+    const strip = (p) => ({ ...p, generatedAt: null });
+    assert.deepEqual(strip(again), strip(first));
+  });
+
+  const v404 = variant("404", "Mint404");
+  const nf = await run(mock(v404.tx, 404), v404.wallet);
   test("token truly unknown (404 everywhere) is excluded as having no pool", () => {
     assert.equal(nf.rows[0].status, "excluded");
     assert.match(nf.rows[0].reason, /no trading pool/);

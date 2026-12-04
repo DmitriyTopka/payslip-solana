@@ -1,13 +1,18 @@
 "use client";
 
 import { useState } from "react";
-import type { Currency, Payslip, PayslipRow, PriceSource } from "@/lib/types";
+import type { Computing, Currency, Payslip, PayslipRow, PriceSource } from "@/lib/types";
 
 const CURRENCIES: Currency[] = ["UAH", "EUR", "NGN", "INR", "PHP"];
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 
 function fmtTime(ts: number) {
   return new Date(ts * 1000).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "UTC" }) + " UTC";
+}
+function fmtShort(ts: number) {
+  const d = new Date(ts * 1000);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getUTCDate())}.${p(d.getUTCMonth() + 1)} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
 }
 function hhmm(ts: number) {
   return new Date(ts * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
@@ -121,6 +126,7 @@ export default function Statement({ demoWallet }: { demoWallet?: string | null }
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<Payslip | null>(null);
+  const [progress, setProgress] = useState<string | null>(null);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -129,14 +135,26 @@ export default function Statement({ demoWallet }: { demoWallet?: string | null }
     setData(null);
     try {
       const q = new URLSearchParams({ address: address.trim(), from, to, currency });
-      const r = await fetch(`/api/payslip?${q}`);
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.error || "Something went wrong.");
-      setData(j);
+      // 202 = still computing: the server keeps what it fetched, so asking again continues the work.
+      for (let attempt = 0; ; attempt++) {
+        const r = await fetch(`/api/payslip?${q}`);
+        const j = await r.json();
+        if (r.status === 202) {
+          const c = j as Computing;
+          if (attempt >= 11) throw new Error("This statement is taking long. Try again in a minute, the work done so far is kept.");
+          setProgress(c.progress.transactions != null ? `Read ${c.progress.transactions} transactions, pricing payments...` : "Reading transactions from Solana...");
+          await new Promise((res) => setTimeout(res, 2500));
+          continue;
+        }
+        if (!r.ok) throw new Error(j.error || "Something went wrong.");
+        setData(j as Payslip);
+        break;
+      }
     } catch (err) {
       setError((err as Error).message);
     } finally {
       setLoading(false);
+      setProgress(null);
     }
   }
 
@@ -183,7 +201,7 @@ export default function Statement({ demoWallet }: { demoWallet?: string | null }
         )}
       </form>
 
-      {loading && <p className="mt-6 text-sm text-slate-500">Reading payments from Solana and looking up prices. A long period can take a minute or two.</p>}
+      {loading && <p className="mt-6 text-sm text-slate-500">{progress ?? "Reading payments from Solana and looking up prices. A long period can take a minute or two."}</p>}
       {error && <p className="mt-6 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-800">{error}</p>}
 
       {data && (
@@ -195,10 +213,16 @@ export default function Statement({ demoWallet }: { demoWallet?: string | null }
             <p className="font-mono text-xs text-slate-500">{data.address}</p>
           </div>
 
+          {data.scan.truncated && data.scan.coverage && (
+            <p className="mb-3 rounded-lg bg-amber-50 px-4 py-2 text-xs text-amber-800">
+              Covers {fmtShort(data.scan.coverage.from)} to {fmtShort(data.scan.coverage.to)} UTC, the {data.scan.coverage.count} newest transactions. Narrow the period to cover the rest.
+              {data.scan.reasons.length > 0 && <> {data.scan.reasons.join(". ")}.</>}
+            </p>
+          )}
           <div className="mb-6 grid gap-3 sm:grid-cols-3">
             <Total label="Total at market rate" help="market" value={money(data.totals.market, cur)} hint={[
                 `${data.totals.counts.ok} payments, CoinGecko USD to ${cur}.`,
-                data.totals.marketIncomplete ? `Incomplete: ${data.totals.counts.not_priced} payments could not be priced.` : "",
+                data.totals.marketIncomplete ? `Incomplete: ${[data.scan.truncated ? "not every transaction is covered" : "", data.totals.counts.not_priced ? `${data.totals.counts.not_priced} payments could not be priced` : ""].filter(Boolean).join(", ")}.` : "",
                 data.totals.unlistedCount ? `Includes ${data.totals.unlistedCount} unlisted ${data.totals.unlistedCount === 1 ? "token" : "tokens"} at market price, see realisable.` : "",
               ].filter(Boolean).join(" ")} />
             {data.totals.nbu != null ? (
@@ -248,9 +272,9 @@ export default function Statement({ demoWallet }: { demoWallet?: string | null }
             </details>
           )}
 
-          {(data.scan.truncated || data.scan.rowLimitHit) && (
+          {data.scan.rowLimitHit && (
             <p className="mt-4 text-xs text-amber-700">
-              This statement is incomplete: it hit a size or time limit after reading {data.scan.signaturesScanned} transactions. Pick a shorter period for a full statement.
+              Only the first {data.totals.counts.ok} priced payments in tokens other than USDC and USDT are counted. Narrow the period to price the rest.
             </p>
           )}
 

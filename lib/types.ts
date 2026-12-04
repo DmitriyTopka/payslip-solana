@@ -69,6 +69,7 @@ export type FxRate = {
 };
 
 export type Payslip = {
+  status: "ready";
   address: string;
   from: string;
   to: string;
@@ -77,7 +78,7 @@ export type Payslip = {
   rows: PayslipRow[];
   totals: {
     market: number;
-    marketIncomplete: boolean; // some payments are not priced
+    marketIncomplete: boolean; // some payments are not priced, or the scan is cut
     unlistedCount: number; // unlisted tokens included at market price
     nbu: number | null;
     nbuIncomplete: boolean; // some rows had no NBU rate, total is not the full sum
@@ -85,7 +86,20 @@ export type Payslip = {
     realisableIncomplete: boolean; // some rows have no realisable estimate
     counts: { ok: number; not_priced: number; excluded: number };
   };
-  scan: { signaturesScanned: number; truncated: boolean; rowLimitHit: boolean };
+  scan: {
+    signaturesScanned: number;
+    truncated: boolean;
+    rowLimitHit: boolean;
+    reasons: string[];
+    coverage: { from: number; to: number; count: number } | null; // unix seconds of oldest and newest covered tx
+  };
   attribution: { text: string; url: string; endpoints: string[] };
   notice: string;
+};
+
+// Not every covered transaction is read and priced yet. Nothing is shown until it is.
+export type Computing = {
+  status: "computing";
+  message: string;
+  progress: { transactions: number | null; priced: number | null };
 };
