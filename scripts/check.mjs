@@ -358,7 +358,7 @@ test("request budget: child calls count against the parent, abort stops work", (
   test("recheck matches on the mocked network; the verdict is green only with signature, rows, totals and coverage", () => {
     assert.equal(fresh.status, "ready");
     assert.ok(checks.every((k) => k.ok), JSON.stringify(checks));
-    assert.deepEqual(fresh.coverage.incoming, [{ signature: realSig, mint: fx.usdc }]);
+    assert.deepEqual(fresh.coverage.incoming, [{ signature: realSig, mint: fx.usdc, ts: Number(c.rows[0].ts) }]);
     assert.equal(cov.ok, true, cov.text);
     assert.equal(v.ok, true);
     assert.equal(v.tone, "green");
@@ -426,7 +426,8 @@ test("request budget: child calls count against the parent, abort stops work", (
   // Honest gaps: everything checks out, but the statement says it is incomplete.
   const cut = JSON.parse(JSON.stringify(c));
   cut.incomplete = { market: true, nbu: true, realisable: true, scan: true };
-  const cutV = st.verdict(cut, true, checks, [], st.compareTotals(cut), st.checkCoverage(cut, null));
+  const cutFresh = await recheckOn(signedNet, cut); // a cut statement is listed on chain too
+  const cutV = st.verdict(cut, true, checks, [], st.compareTotals(cut, cutFresh.rows), st.checkCoverage(cut, cutFresh.coverage));
   const honestNp = JSON.parse(JSON.stringify(unpriced));
   const npV = st.verdict(honestNp, true, [{ ok: true, reasons: [] }], [], st.compareTotals(honestNp), st.checkCoverage(honestNp, { onChain: 1, capped: false, incoming: [pair0()] }));
   function pair0() {
@@ -471,7 +472,6 @@ test("request budget: child calls count against the parent, abort stops work", (
     if (/coingecko|geckoterminal/.test(u)) cgCalls.push(u);
     return signedNet(url, init);
   };
-  ghost.incomplete.scan = true; // skip the coverage read; this check is about prices
   const ghostFresh = await recheckOn(watchNet, ghost);
   const ghostCheck = st.checkRows(ghost, ghostFresh.rows)[0];
   const pair = { signature: realSig, mint: fx.usdc };
@@ -499,6 +499,58 @@ test("request budget: child calls count against the parent, abort stops work", (
     withExcluded.coverage.count = "2";
     assert.equal(st.checkCoverage(withExcluded, { onChain: 2, capped: false, incoming: [pair, other] }).ok, true);
     assert.equal(st.checkCoverage(c, { onChain: 1, capped: true, incoming: [pair] }).ok, false);
+  });
+
+  // A statement that says it is cut: checked on chain from its cut point on.
+  const at = Number(c.coverage.from);
+  const late = { signature: "7".repeat(88), mint: fx.usdc, ts: at + 60 };
+  const early = { ...other, ts: at - 3600 }; // before the cut: allowed to be left out
+  const cutCov = (extra = {}) => ({ onChain: 2, capped: true, incoming: [{ ...pair, ts: at }, early], times: [at, at - 3600], ...extra });
+  const honestCut = st.checkCoverage(cut, cutCov());
+  const lateCut = st.checkCoverage(cut, cutCov({ incoming: [late, { ...pair, ts: at }, early], times: [at + 60, at, at - 3600] }));
+  const lateV = st.verdict(cut, true, checks, [], st.compareTotals(cut), lateCut);
+  const stamp = new Date(at * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+  test("a cut statement is checked on chain: a payment after the cut point that is missing turns it red, yellow only after the check", () => {
+    assert.equal(cutFresh.status, "ready");
+    assert.ok(cutFresh.coverage && cutFresh.coverage.times.length === 1, JSON.stringify(cutFresh.coverage));
+    assert.equal(st.checkCoverage(cut, cutFresh.coverage).partial, true);
+    assert.equal(honestCut.ok, true);
+    assert.equal(honestCut.partial, true);
+    assert.equal(lateCut.ok, false);
+    assert.equal(lateCut.text, `the statement says it covers the newest 1 transaction, but 1 incoming payment after ${stamp} is missing`);
+    assert.equal(lateV.tone, "red");
+    assert.equal(lateV.lines[4].state, "fail");
+    // one more transaction since the cut, even without a payment in it: the count does not match
+    const more = st.checkCoverage(cut, cutCov({ times: [at + 5, at, at - 3600] }));
+    assert.equal(more.ok, false);
+    assert.match(more.text, /^the statement says it covers the newest 1 transaction, but on chain there are 2 transactions since /);
+    // a listing that stops before reaching the cut point says nothing, so it is not yellow
+    assert.equal(st.checkCoverage(cut, cutCov({ times: [at + 60] , incoming: [late] })).ok, false);
+    assert.equal(st.checkCoverage(cut, null).ok, false);
+  });
+
+  // NBU total in a UAH statement: required when there is an NBU rate, and rebuilt from the fresh rows.
+  const noNbu = JSON.parse(JSON.stringify(c));
+  noNbu.totals.nbu = null;
+  const noNbuT = st.compareTotals(noNbu, fresh.rows);
+  const noNbuV = st.verdict(noNbu, true, checks, exNone, noNbuT, cov);
+  const shifted = JSON.parse(JSON.stringify(c)); // rows and total agree in the link, not with the chain
+  shifted.rows[0].nbuValue = (Number(c.rows[0].nbuValue) + 100).toFixed(2);
+  shifted.totals.nbu = (Number(c.totals.nbu) + 100).toFixed(2);
+  const usd = JSON.parse(JSON.stringify(c));
+  usd.currency = "USD";
+  usd.totals.nbu = null;
+  usd.incomplete.nbu = false;
+  for (const r of usd.rows) (r.nbuRate = null), (r.nbuValue = null);
+  test("UAH statement with no NBU total while an NBU rate exists is red 'NBU total is missing'; recheck rebuilds the NBU total from the rows", () => {
+    assert.ok(c.rows[0].nbuRate != null && c.totals.nbu != null);
+    assert.deepEqual(noNbuT.reasons, ["NBU total is missing"]);
+    assert.equal(noNbuV.tone, "red");
+    assert.equal(noNbuV.headline, "NBU total is missing");
+    assert.equal(st.compareTotals(c, fresh.rows).ok, true);
+    assert.equal(st.compareTotals(shifted).ok, true); // the link alone adds up
+    assert.match(st.compareTotals(shifted, fresh.rows).reasons.join("; "), /^payments found again add up to .+ at the NBU rate, the total says /);
+    assert.equal(st.compareTotals(usd, fresh.rows.map((f) => ({ ...f, nbuRate: null }))).ok, true);
   });
 
   // Recheck API: signature first, period checks, repeats, a row outside the period.

@@ -119,19 +119,19 @@ export async function recheck(c: Canon, signal?: AbortSignal, client = "local"):
     // 5. Coverage: the period's transactions on chain, listed and read as the statement does
     // (the same background reader and cache), up to the end of the period, whatever as-of time
     // the link carries.
+    // A statement that says it is cut is checked too: everything after its cut point must be in it.
     let coverage: FreshCoverage = null;
-    if (!c.incomplete.scan) {
-      try {
-        const scan = await fetchIncoming(c.wallet, fromTs, toTs, budget, undefined, { client, statement: `verify:${c.wallet}:${c.from}:${c.to}` });
-        coverage = {
-          onChain: scan.signaturesScanned,
-          capped: scan.truncated,
-          incoming: scan.transfers.map((t) => ({ signature: t.signature, mint: t.mint })),
-        };
-      } catch (e) {
-        if (retryable(e)) throw new NotReady();
-        if (!(e instanceof RpcError)) throw e;
-      }
+    try {
+      const scan = await fetchIncoming(c.wallet, fromTs, toTs, budget, undefined, { client, statement: `verify:${c.wallet}:${c.from}:${c.to}` });
+      coverage = {
+        onChain: scan.signaturesScanned,
+        capped: scan.truncated,
+        incoming: scan.transfers.map((t) => ({ signature: t.signature, mint: t.mint, ts: t.time })),
+        times: scan.sigTimes,
+      };
+    } catch (e) {
+      if (retryable(e)) throw new NotReady();
+      if (!(e instanceof RpcError)) throw e;
     }
     return { status: "ready", rows: out.slice(0, c.rows.length), excluded: out.slice(c.rows.length), coverage };
   } catch (e) {

@@ -281,6 +281,7 @@ export async function fetchIncoming(wallet: string, fromTs: number, toTs: number
   return {
     transfers: out,
     signaturesScanned: snap.sigs.length,
+    sigTimes: times, // block time of every listed transaction, for checking a cut statement
     truncated,
     reasons,
     asOf: endsToday ? snap.takenAt : null, // the list was frozen at this moment

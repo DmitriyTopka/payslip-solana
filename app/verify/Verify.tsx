@@ -89,7 +89,7 @@ export default function Verify() {
       const rechecked = fresh.rows.length === payload.c.rows.length && fresh.excluded.length === payload.c.excluded.length && (fresh.rows.length > 0 || fresh.excluded.length > 0 || fresh.coverage != null);
       const checks = rechecked ? checkRows(shown, fresh.rows) : shown.rows.map(() => ({ ok: false, reasons: ["not rechecked: the signature does not match"] }));
       const ex = rechecked ? checkExcluded(shown, fresh.excluded) : [];
-      const v = verdict(shown, signed, checks, ex, compareTotals(shown), checkCoverage(shown, fresh.coverage, signed));
+      const v = verdict(shown, signed, checks, ex, compareTotals(shown, fresh.rows), checkCoverage(shown, fresh.coverage, signed));
       if (!live) return;
       setRowChecks(checks);
       setExChecks(ex);

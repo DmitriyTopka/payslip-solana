@@ -279,7 +279,9 @@ export type FreshRow = {
 // (wallet and token accounts): the number of transactions and every incoming (signature, mint)
 // pair. It does not rely on the count or the as-of time the signer put in the link: the period
 // is checked up to its own end.
-export type FreshCoverage = { onChain: number; capped: boolean; incoming: { signature: string; mint: string }[] } | null;
+// `times` holds the block time of every listed transaction and `ts` the time of each payment: a
+// statement cut to its newest transactions is checked from its cut point on.
+export type FreshCoverage = { onChain: number; capped: boolean; incoming: { signature: string; mint: string; ts?: number }[]; times?: number[] } | null;
 
 export type RecheckReply = { rows: FreshRow[]; excluded: FreshRow[]; coverage: FreshCoverage };
 
@@ -385,8 +387,9 @@ export function checkRows(c: Canon, fresh: (FreshRow | undefined)[]): RowCheck[]
 export type TotalsCheck = { ok: boolean; reasons: string[] };
 
 // Totals and "incomplete" flags rebuilt from the rows of the link. Each total must equal the sum of
-// its rows, each already rounded to the kopek (the statement adds them up the same way).
-export function compareTotals(c: Canon): TotalsCheck {
+// its rows, each already rounded to the kopek (the statement adds them up the same way). With the
+// rows found again, the NBU total is also rebuilt from the fresh amounts, prices and NBU rates.
+export function compareTotals(c: Canon, fresh?: (FreshRow | undefined)[]): TotalsCheck {
   const reasons: string[] = [];
   const ok = c.rows.filter((r) => r.status === "ok");
   const sum = (f: (r: CanonRow) => string | null) => ok.reduce((s, r) => s + Number(f(r) ?? 0), 0).toFixed(FIAT_DP);
@@ -395,6 +398,26 @@ export function compareTotals(c: Canon): TotalsCheck {
   if (c.totals.nbu != null) {
     const nbu = sum((r) => r.nbuValue);
     if (nbu !== c.totals.nbu) reasons.push(`rows add up to ${fmtFiat(nbu)} at the NBU rate, the total says ${fmtFiat(c.totals.nbu)}`);
+  } else if (c.currency === "UAH" && c.rows.some((r, i) => r.nbuRate != null || fresh?.[i]?.nbuRate != null)) {
+    reasons.push("NBU total is missing");
+  }
+  if (c.currency === "UAH" && c.totals.nbu != null && fresh) {
+    let total = 0;
+    let tol = 0;
+    let whole = true;
+    c.rows.forEach((r, i) => {
+      if (r.status !== "ok") return;
+      const f = fresh[i];
+      if (!f?.found || f.usdPrice == null || f.amount == null) return void (whole = false);
+      if (f.nbuRate == null) return;
+      const v = kopek(f.amount * f.usdPrice * f.nbuRate);
+      total += v;
+      tol += Math.max(0.01, TOL * Math.abs(v));
+    });
+    const fromChain = kopek(total);
+    if (whole && Math.abs(fromChain - Number(c.totals.nbu)) > tol + 1e-9) {
+      reasons.push(`payments found again add up to ${fmtFiat(fromChain)} at the NBU rate, the total says ${fmtFiat(c.totals.nbu)}`);
+    }
   }
   const real = sum((r) => r.realisableValue);
   if (real !== c.totals.realisable) reasons.push(`realisable rows add up to ${fmtFiat(real)}, the total says ${fmtFiat(c.totals.realisable)}`);
@@ -417,9 +440,11 @@ export type CoverageCheck = { ok: boolean; partial?: boolean; text: string; miss
 export function checkCoverage(c: Canon, cov: FreshCoverage, signed = true): CoverageCheck {
   const count = Number(c.coverage?.count ?? 0);
   if (!signed) return { ok: false, missing: [], text: "not checked: the signature does not match" };
-  // A statement that says it is cut is honest about it: shown as incomplete, not as a failure.
-  if (c.incomplete.scan) return { ok: true, partial: true, missing: [], text: `the statement says it covers only the newest ${plural(count, "transaction")} of the period` };
   if (!cov) return { ok: false, missing: [], text: "could not list the transactions of the period on chain" };
+  // A statement cut to its newest transactions is checked from its cut point on: every incoming
+  // payment after the cut must be in it, and the count since the cut must be the one it states.
+  // Only then is it shown as incomplete (yellow) and not as a failure.
+  if (c.incomplete.scan) return checkCut(c, cov, count);
   if (cov.capped) return { ok: false, missing: [], text: "The period has more transactions than one statement can cover" };
   const known = new Set([...c.rows, ...c.excluded].map((r) => `${r.signature}|${r.mint}`));
   const missing = cov.incoming.filter((r) => !known.has(`${r.signature}|${r.mint}`));
@@ -430,6 +455,27 @@ export function checkCoverage(c: Canon, cov: FreshCoverage, signed = true): Cove
   if (cov.onChain !== count) return { ok: false, missing, text: `on chain ${plural(cov.onChain, "transaction")} in the period, the statement says ${count}` };
   const all = count === 1 ? "the only transaction of the period is covered" : `all ${count} transactions of the period are covered`;
   return { ok: true, missing, text: `${all}, ${plural(c.excluded.length, "payment")} left out as spam or dust` };
+}
+
+const utc = (ts: number) => new Date(ts * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+
+function checkCut(c: Canon, cov: NonNullable<FreshCoverage>, count: number): CoverageCheck {
+  const cut = Number(c.coverage?.from);
+  const says = `the statement says it covers the newest ${plural(count, "transaction")}`;
+  if (!c.coverage || !Number.isFinite(cut) || !count) return { ok: false, missing: [], text: `${says}, but it has no cut point` };
+  const times = cov.times ?? [];
+  // The fresh listing must reach back to the cut point, or nothing can be said about it.
+  if (cov.capped && !(times.length && Math.min(...times) <= cut)) {
+    return { ok: false, missing: [], text: `${says}, but the transactions after ${utc(cut)} could not be listed on chain` };
+  }
+  const known = new Set([...c.rows, ...c.excluded].map((r) => `${r.signature}|${r.mint}`));
+  const missing = cov.incoming.filter((r) => (r.ts ?? Infinity) >= cut && !known.has(`${r.signature}|${r.mint}`));
+  if (missing.length) {
+    return { ok: false, missing, text: `${says}, but ${plural(missing.length, "incoming payment")} after ${utc(cut)} ${missing.length === 1 ? "is" : "are"} missing` };
+  }
+  const since = times.filter((t) => t >= cut).length;
+  if (since !== count) return { ok: false, missing, text: `${says}, but on chain there ${since === 1 ? "is" : "are"} ${plural(since, "transaction")} since ${utc(cut)}` };
+  return { ok: true, partial: true, missing, text: `${says} of the period; every incoming payment after ${utc(cut)} is in it` };
 }
 
 export type Tone = "green" | "yellow" | "red";
@@ -481,7 +527,7 @@ export function verdict(c: Canon, signed: boolean, rows: RowCheck[], excluded: R
   if (!signed) headline = "Signature does not match";
   else if (bad) headline = `${bad} of ${n} ${rowsWord(n)} ${bad === 1 ? "does" : "do"} not match`;
   else if (exBad) headline = exBad === 1 ? "1 excluded payment is a regular payment left out of the totals" : `${exBad} excluded payments are regular payments left out of the totals`;
-  else if (!totals.ok) headline = "Totals do not add up from the rows";
+  else if (!totals.ok) headline = totals.reasons.includes("NBU total is missing") ? "NBU total is missing" : "Totals do not add up from the rows";
   else if (!coverage.ok) headline = "The statement does not cover every transaction";
   else if (gaps.length) {
     tone = "yellow";
