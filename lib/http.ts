@@ -212,6 +212,8 @@ function waitFor<T>(shared: Promise<T>, budget: Budget): Promise<T> {
   });
 }
 
+type Attempt<T> = { done: true; value: T } | { done: false; backoffMs: number };
+
 async function fetchJson<T>(url: string, k: string, opts: Opts): Promise<T> {
   const host = new URL(url).host;
   const started = Date.now();
@@ -219,50 +221,55 @@ async function fetchJson<T>(url: string, k: string, opts: Opts): Promise<T> {
   for (let i = 0; i < 6; i++) {
     await acquire(host);
     let outcome: "ok" | "limited" | "other" = "other";
+    let a: Attempt<T>;
     try {
-      await pace(host);
-      // A started call finishes (up to 10 s) even after its callers gave up: the answer is cached for the retry.
-      const timeout = AbortSignal.timeout(CALL_TIMEOUT_MS);
-      let r: Response;
-      try {
-        r = await fetch(url, {
-          method: opts.body ? "POST" : "GET",
-          headers: { accept: "application/json", ...(opts.body ? { "content-type": "application/json" } : {}), ...opts.headers },
-          body: opts.body,
-          cache: "no-store",
-          signal: timeout,
-        });
-      } catch {
-        if (DEBUG) console.log(`http ${sourceLabel(url)} timeout`);
-        if (left() > 2000) {
-          await sleep(1000 * (i + 1));
-          continue;
-        }
-        throw new HttpError(408, url);
-      }
-      if (r.status === 429 || r.status === 413 || r.status >= 500) {
-        outcome = r.status === 429 || r.status === 413 ? "limited" : "other";
-        if (DEBUG) console.log(`http ${sourceLabel(url)} ${r.status}`);
-        const ra = Number(r.headers.get("retry-after"));
-        const wait = Math.min(ra > 0 ? ra * 1000 : 2000 * (i + 1), 15000);
-        // Never sleep past the shared deadline: report the source as unavailable instead.
-        if (wait >= left() - 500) throw new HttpError(r.status === 413 ? 429 : r.status, url);
-        await sleep(wait);
-        continue;
-      }
-      if (r.status === 404 && opts.cacheNull) {
-        outcome = "ok";
-        await writeCache(k, null);
-        return null as T;
-      }
-      if (!r.ok) throw new HttpError(r.status, url);
-      const data = await r.json();
-      outcome = "ok";
-      await writeCache(k, data);
-      return data as T;
+      a = await attempt<T>(url, k, opts, i, left, (o) => (outcome = o));
     } finally {
       release(host, outcome);
     }
+    if (a.done) return a.value;
+    // Back off with the adaptive slot released, so other calls to the host can use it.
+    await sleep(a.backoffMs);
   }
   throw new HttpError(429, url);
+}
+
+// One try. Holds the host slot only while the request is on the wire.
+async function attempt<T>(url: string, k: string, opts: Opts, i: number, left: () => number, mark: (o: "ok" | "limited" | "other") => void): Promise<Attempt<T>> {
+  await pace(new URL(url).host);
+  // A started call finishes (up to 10 s) even after its callers gave up: the answer is cached for the retry.
+  const timeout = AbortSignal.timeout(CALL_TIMEOUT_MS);
+  let r: Response;
+  try {
+    r = await fetch(url, {
+      method: opts.body ? "POST" : "GET",
+      headers: { accept: "application/json", ...(opts.body ? { "content-type": "application/json" } : {}), ...opts.headers },
+      body: opts.body,
+      cache: "no-store",
+      signal: timeout,
+    });
+  } catch {
+    if (DEBUG) console.log(`http ${sourceLabel(url)} timeout`);
+    if (left() > 2000) return { done: false, backoffMs: 1000 * (i + 1) };
+    throw new HttpError(408, url);
+  }
+  if (r.status === 429 || r.status === 413 || r.status >= 500) {
+    mark(r.status === 429 || r.status === 413 ? "limited" : "other");
+    if (DEBUG) console.log(`http ${sourceLabel(url)} ${r.status}`);
+    const ra = Number(r.headers.get("retry-after"));
+    const wait = Math.min(ra > 0 ? ra * 1000 : 2000 * (i + 1), 15000);
+    // Never sleep past the shared deadline: report the source as unavailable instead.
+    if (wait >= left() - 500) throw new HttpError(r.status === 413 ? 429 : r.status, url);
+    return { done: false, backoffMs: wait };
+  }
+  if (r.status === 404 && opts.cacheNull) {
+    mark("ok");
+    await writeCache(k, null);
+    return { done: true, value: null as T };
+  }
+  if (!r.ok) throw new HttpError(r.status, url);
+  const data = await r.json();
+  mark("ok");
+  await writeCache(k, data);
+  return { done: true, value: data as T };
 }
