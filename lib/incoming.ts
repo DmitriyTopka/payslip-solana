@@ -21,37 +21,59 @@ async function rpc<T>(method: string, params: unknown[], ttlMs: number, budget: 
   return j.result as T;
 }
 
-// `parent` is the request budget; this phase gets its own call cap and deadline inside it.
-export async function fetchIncoming(wallet: string, fromTs: number, toTs: number, parent: Budget) {
-  const budget = parent.child(MAX_PAGES + MAX_TX, DEADLINE_MS);
+const TOKEN_PROGRAMS = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"];
+export const MAX_TOKEN_ACCOUNTS = 20;
+export const MAX_TOTAL_PAGES = 15;
+
+type TokenAccounts = { value: { pubkey: string }[] };
+
+// Signatures of one address inside the period, newest first, up to MAX_PAGES pages.
+async function signaturesOf(addr: string, fromTs: number, toTs: number, budget: Budget, pageCounter: { n: number }) {
   const sigs: SigInfo[] = [];
   let before: string | undefined;
+  for (let pages = 0; ; pages++) {
+    if (pages >= MAX_PAGES || pageCounter.n >= MAX_TOTAL_PAGES) return { sigs, complete: false };
+    pageCounter.n++;
+    const page = await rpc<SigInfo[]>(
+      "getSignaturesForAddress",
+      [addr, { limit: PAGE_SIZE, ...(before ? { before } : {}) }],
+      before ? 10 * 60_000 : 60_000,
+      budget,
+    );
+    for (const s of page) {
+      if (s.blockTime == null) continue;
+      if (s.blockTime < fromTs) return { sigs, complete: true };
+      if (s.blockTime <= toTs && !s.err) sigs.push(s);
+    }
+    if (page.length < PAGE_SIZE) return { sigs, complete: true };
+    before = page[page.length - 1].signature;
+  }
+}
+
+// `parent` is the request budget; this phase gets its own call cap and deadline inside it.
+// Transfers to a token account do not list the wallet itself, so token accounts are scanned too.
+export async function fetchIncoming(wallet: string, fromTs: number, toTs: number, parent: Budget) {
+  const budget = parent.child(2 + MAX_TOTAL_PAGES + MAX_TX, DEADLINE_MS);
+  const bySig = new Map<string, SigInfo>();
   let truncated = false;
-  let pages = 0;
+  const pageCounter = { n: 0 };
   try {
-    // Walk back from newest until the period start.
-    for (;;) {
-      if (pages >= MAX_PAGES) { truncated = true; break; }
-      pages++;
-      const page = await rpc<SigInfo[]>(
-        "getSignaturesForAddress",
-        [wallet, { limit: PAGE_SIZE, ...(before ? { before } : {}) }],
-        before ? 10 * 60_000 : 60_000,
-        budget,
-      );
-      let reachedStart = false;
-      for (const s of page) {
-        if (s.blockTime == null) continue;
-        if (s.blockTime < fromTs) { reachedStart = true; break; }
-        if (s.blockTime <= toTs && !s.err) sigs.push(s);
-      }
-      if (reachedStart || page.length < PAGE_SIZE) break;
-      before = page[page.length - 1].signature;
+    const addrs = [wallet];
+    for (const programId of TOKEN_PROGRAMS) {
+      const r = await rpc<TokenAccounts>("getTokenAccountsByOwner", [wallet, { programId }, { encoding: "base64", dataSlice: { offset: 0, length: 0 } }], 10 * 60_000, budget);
+      addrs.push(...r.value.map((a) => a.pubkey));
+    }
+    if (addrs.length > 1 + MAX_TOKEN_ACCOUNTS) { addrs.length = 1 + MAX_TOKEN_ACCOUNTS; truncated = true; }
+    for (const a of addrs) {
+      const { sigs, complete } = await signaturesOf(a, fromTs, toTs, budget, pageCounter);
+      if (!complete) truncated = true;
+      for (const s of sigs) bySig.set(s.signature, s);
     }
   } catch (e) {
     if (!(e instanceof BudgetError)) throw e;
     truncated = true;
   }
+  const sigs = [...bySig.values()].sort((a, b) => (b.blockTime ?? 0) - (a.blockTime ?? 0));
   if (sigs.length > MAX_TX) { sigs.length = MAX_TX; truncated = true; }
 
   const out: IncomingTransfer[] = [];
