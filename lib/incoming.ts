@@ -77,18 +77,19 @@ export function replay(pages: SigInfo[][], allowed: number, fromTs: number, toTs
   let oldestSeen: number | null = null;
   let undated = 0;
   for (let p = 0; ; p++) {
-    if (sigs.length >= MAX_TX) return { sigs, complete: true, oldestSeen, used: p, atMax: true, undated };
-    if (p >= allowed || p >= pages.length) return { sigs, complete: false, oldestSeen, used: p, atMax: false, undated };
+    if (sigs.length >= MAX_TX) return { sigs, complete: true, oldestSeen, used: p, atMax: true, undated, sourceEnd: false };
+    if (p >= allowed || p >= pages.length) return { sigs, complete: false, oldestSeen, used: p, atMax: false, undated, sourceEnd: false };
     const page = pages[p];
     // A short or empty page does not mean history ended: some RPCs prune old signatures.
-    if (!page.length) return { sigs, complete: archival, oldestSeen, used: p + 1, atMax: false, undated };
+    // sourceEnd: the source has nothing older; it returned every transaction it has at or after oldestSeen.
+    if (!page.length) return { sigs, complete: archival, oldestSeen, used: p + 1, atMax: false, undated, sourceEnd: true };
     for (const s of page) {
       if (!s.blockTime) {
         undated++;
         continue;
       }
       oldestSeen = s.blockTime;
-      if (s.blockTime < fromTs) return { sigs, complete: true, oldestSeen, used: p + 1, atMax: false, undated };
+      if (s.blockTime < fromTs) return { sigs, complete: true, oldestSeen, used: p + 1, atMax: false, undated, sourceEnd: false };
       if (s.blockTime <= toTs && !s.err) sigs.push(s);
     }
   }
@@ -100,21 +101,26 @@ const ddmm = (ts: number) => {
 };
 
 // listedFrom: every transaction of the period at or after this time is in `sigs` (null: there is a
-// hole that no time bounds, e.g. token accounts that could not be listed).
+// hole that no time bounds, e.g. token accounts that could not be listed). When a listing stops at
+// block time t, other transactions of that same second may be unseen, so every transaction at t
+// and older is dropped and listedFrom is t + 1: the statement covers exactly what it promises.
 type Snapshot = { sigs: { signature: string; blockTime: number }[]; truncated: boolean; reasons: string[]; takenAt: number; listedFrom: number | null };
 
 // Lists the covered transactions once and freezes the list (10 min for a period that ends now).
 export async function coveredSignatures(wallet: string, fromTs: number, toTs: number, budget: Budget): Promise<Snapshot> {
-  const name = `scan:v4:${RPC_HISTORY()}:${wallet}:${fromTs}:${toTs}`;
+  const name = `scan:v5:${RPC_HISTORY()}:${wallet}:${fromTs}:${toTs}`;
   const live = toTs * 1000 > Date.now() - 3600_000;
   const snap = await snapshotGet<Snapshot>(name, live ? 10 * 60_000 : FOREVER);
   if (snap) return snap;
 
   const reasons: string[] = [];
   let truncated = false;
-  let listedFrom: number | null = fromTs;
+  let hole = false; // something is missing that no time bounds
+  let boundary: number | null = null; // latest block time at which our own limits stopped a listing
+  let sourceFrom: number | null = null; // latest start of history among pruned sources (inclusive)
   const bound = (t: number | null) => {
-    if (listedFrom != null) listedFrom = t && t > 0 ? Math.max(listedFrom, t) : null;
+    if (t && t > 0) boundary = Math.max(boundary ?? 0, t);
+    else hole = true;
   };
   const accounts: TokenAccountInfo[] = [];
   const lookups = budget.child(ACCOUNT_LOOKUPS * 6, 60_000); // 4 lookups, each with up to 6 tries
@@ -168,10 +174,13 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
         return;
       }
       const allowed = Math.min(MAX_PAGES, MAX_TOTAL_PAGES - pagesUsed);
-      const { sigs, complete, oldestSeen, used, atMax, undated } = replay(r.value, allowed, fromTs, toTs, HISTORY_ARCHIVAL());
+      const { sigs, complete, oldestSeen, used, atMax, undated, sourceEnd } = replay(r.value, allowed, fromTs, toTs, HISTORY_ARCHIVAL());
       pagesUsed += used;
       if (undated) bound(null);
-      if (!complete || atMax) bound(oldestSeen);
+      if (!complete && sourceEnd) {
+        if (oldestSeen && oldestSeen > 0) sourceFrom = Math.max(sourceFrom ?? 0, oldestSeen);
+        else if (sigs.length) hole = true;
+      } else if (!complete || atMax) bound(oldestSeen);
       if (!complete) {
         truncated = true;
         if (allowed < MAX_PAGES && used >= allowed) capped = true;
@@ -189,7 +198,14 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
     truncated = true;
     bound(sorted[MAX_TX - 1].blockTime);
   }
-  const out: Snapshot = { sigs: sorted.map((s) => ({ signature: s.signature, blockTime: s.blockTime ?? 0 })), truncated, reasons, takenAt: Math.floor(Date.now() / 1000), listedFrom };
+  let listedFrom: number | null = hole ? null : Math.max(fromTs, sourceFrom ?? 0);
+  let kept = sorted;
+  if (!hole && boundary != null) {
+    kept = sorted.filter((s) => (s.blockTime ?? 0) > boundary!);
+    listedFrom = Math.max(listedFrom!, boundary + 1);
+    truncated = true; // older transactions of the period exist and are not listed
+  }
+  const out: Snapshot = { sigs: kept.map((s) => ({ signature: s.signature, blockTime: s.blockTime ?? 0 })), truncated, reasons, takenAt: Math.floor(Date.now() / 1000), listedFrom };
   await snapshotSet(name, out);
   return out;
 }

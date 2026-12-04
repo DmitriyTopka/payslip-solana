@@ -794,6 +794,35 @@ test("request budget: child calls count against the parent, abort stops work", (
       globalThis.fetch = realFetch;
     }
   };
+  // Over MAX_TX: the listing stops at the 300th transaction, whose second it shares with the 299th
+  // (and maybe with unseen ones). Both are dropped and the bound is the next second.
+  const tieWallet = "Tie".padEnd(43, "T");
+  const tieTime = (page, k) => T0 + 50000 - (page * 100 + k) - (page === 2 && k === 99 ? -1 : 0);
+  process.env.PAYSLIP_CACHE_DIR = mkdtempSync(path.join(tmpdir(), "payslip-tie-"));
+  globalThis.fetch = async (_url, init) => {
+    const { method, params } = JSON.parse(init.body);
+    const json = (result) => new Response(JSON.stringify({ result }), { status: 200 });
+    if (method === "getTokenAccountsByOwner") return json({ value: [] });
+    const page = params[1].before ? Number(params[1].before.split(":")[1]) + 1 : 0;
+    return json(Array.from({ length: 100 }, (_, k) => ({ signature: `tie:${page}:${k}`, blockTime: tieTime(page, k), err: null })));
+  };
+  let tie;
+  try {
+    tie = await coveredSignatures(tieWallet, T0, T0 + 86400, new Budget(500, 60_000));
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  const edge = tieTime(2, 99);
+  test("two transactions in one block at the boundary: both left out, the listing promises 'from the next second'", () => {
+    assert.equal(tieTime(2, 98), edge); // same second
+    assert.equal(tie.truncated, true);
+    assert.equal(tie.listedFrom, edge + 1);
+    assert.equal(tie.sigs.length, 298);
+    assert.ok(tie.sigs.every((s) => s.blockTime > edge));
+    // A cut statement built on it starts at or after listedFrom, so the recheck can check it.
+    const cutAt = Math.min(...tie.sigs.map((s) => s.blockTime));
+    assert.ok(cutAt >= tie.listedFrom);
+  });
   const whole = await listing("whole");
   const noAccounts = await listing("noacc", { accountsFail: true });
   const noTime = await listing("notime", { undated: true });
