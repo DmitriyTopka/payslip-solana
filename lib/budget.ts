@@ -1,15 +1,21 @@
 // Per-request budget: external calls, deadline and client abort, checked before each network call.
 
 export class BudgetError extends Error {
-  constructor(public kind: "calls" | "deadline" | "aborted") {
+  kind: "calls" | "deadline" | "aborted";
+  constructor(kind: "calls" | "deadline" | "aborted") {
     super(`request budget exhausted: ${kind}`);
+    this.kind = kind;
   }
 }
 
 export class Budget {
   calls = 0;
+  maxCalls: number;
+  signal?: AbortSignal;
   private deadline: number;
-  constructor(public maxCalls: number, deadlineMs: number, public signal?: AbortSignal) {
+  constructor(maxCalls: number, deadlineMs: number, signal?: AbortSignal) {
+    this.maxCalls = maxCalls;
+    this.signal = signal;
     this.deadline = Date.now() + deadlineMs;
   }
   // Throws if the next network call is not allowed.
