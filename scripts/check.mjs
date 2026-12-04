@@ -199,6 +199,9 @@ test("request budget: child calls count against the parent, abort stops work", (
     test(`price source answering ${status} gives "still computing, retry", no total`, () => {
       assert.equal(r.status, "computing");
       assert.equal(r.totals, undefined);
+      // the answer says how far it got
+      assert.equal(r.progress.transactionsTotal, 1);
+      assert.equal(r.progress.transactionsRead, 1);
     });
   }
   const v400 = variant("400", "Mint400");

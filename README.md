@@ -14,6 +14,8 @@ What the statement shows for each incoming payment:
 
 Read-only: no wallet connection, no login, no database.
 
+Privacy of logs: the app's own code never writes the wallet address to logs. In development `next dev` prints each request URL, address included. `next start` does not print requests (checked locally), but a hosting platform may keep its own request logs with the full URL.
+
 ## For judges (60 seconds)
 
 ```bash

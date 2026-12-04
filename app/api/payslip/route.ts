@@ -40,7 +40,8 @@ function bad(message: string, status = 400) {
   return Response.json({ error: message }, { status });
 }
 
-// Logs never carry query strings, headers or the API key.
+// Our code logs only the error kind, status and source label: never the address, query, headers or API key.
+// The Next.js dev server (next dev) prints every request URL, address included; next start does not.
 function safeLog(e: unknown) {
   if (e instanceof HttpError) console.error(`payslip failed: HTTP ${e.status} ${e.where}`);
   else if (e instanceof BudgetError) console.error(`payslip stopped: ${e.kind}`);

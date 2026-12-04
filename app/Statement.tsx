@@ -136,13 +136,24 @@ export default function Statement({ demoWallet }: { demoWallet?: string | null }
     try {
       const q = new URLSearchParams({ address: address.trim(), from, to, currency });
       // 202 = still computing: the server keeps what it fetched, so asking again continues the work.
-      for (let attempt = 0; ; attempt++) {
+      // Give up only when nothing has moved for 90 seconds.
+      let lastKey = "";
+      let lastMove = Date.now();
+      for (;;) {
         const r = await fetch(`/api/payslip?${q}`);
         const j = await r.json();
-        if (r.status === 202) {
-          const c = j as Computing;
-          if (attempt >= 11) throw new Error("This statement is taking long. Try again in a minute, the work done so far is kept.");
-          setProgress(c.progress.transactions != null ? `Read ${c.progress.transactions} transactions, pricing payments...` : "Reading transactions from Solana...");
+        if (r.status === 202 || r.status === 429) {
+          const p = (j as Computing).progress;
+          const key = JSON.stringify(p ?? null);
+          if (key !== lastKey) {
+            lastKey = key;
+            lastMove = Date.now();
+          } else if (Date.now() - lastMove > 90_000) {
+            throw new Error("No progress for 90 seconds. Try again in a few minutes, the work done so far is kept.");
+          }
+          if (p?.rowsTotal != null) setProgress(`Pricing payments: ${p.rowsPriced ?? 0} of ${p.rowsTotal}`);
+          else if (p?.transactionsTotal != null) setProgress(`Reading transactions: ${p.transactionsRead ?? 0} of ${p.transactionsTotal}`);
+          else setProgress("Listing transactions of the period...");
           await new Promise((res) => setTimeout(res, 2500));
           continue;
         }
@@ -222,6 +233,7 @@ export default function Statement({ demoWallet }: { demoWallet?: string | null }
             ) : (
               <>No transactions found in this period{data.scan.truncated ? " from this data source" : ""}.</>
             )}
+            {data.scan.asOf != null && <> Period ends today: as of {hhmm(data.scan.asOf)} UTC, newer payments appear after about 10 minutes.</>}
             {data.scan.reasons.length > 0 && <> {data.scan.reasons.join(". ")}.</>}
           </p>
           <div className="mb-6 grid gap-3 sm:grid-cols-3">
