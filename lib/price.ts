@@ -1,5 +1,5 @@
 // USD price of a token at a moment, with the source a human can recheck.
-import { BudgetError, type Budget } from "./budget";
+import type { Budget } from "./budget";
 import { cg, cgPath, onchain, onchainPath } from "./coingecko";
 import { historyFromCandles, type PoolHistory } from "./spam";
 import { FOREVER } from "./http";
@@ -85,9 +85,9 @@ function checkGap(p: PriceSource): PriceSource {
   return { ...p, status: "not_priced", usd: undefined, reason: `Nearest price is ${span} away from the payment (limit ${MAX_GAP_MIN} min)` };
 }
 
-// Hourly candles of the best pool for the 24 h before the payment. Past data never changes.
-export async function poolHistory(token: TokenInfo, ts: number, budget: Budget): Promise<PoolHistory | null> {
-  const pool = token.pools[0];
+// Hourly candles of the pool that priced the payment, for the 24 h before it. Past data never changes.
+export async function poolHistory(token: TokenInfo, ts: number, budget: Budget, poolAddress?: string): Promise<PoolHistory | null> {
+  const pool = token.pools.find((p) => p.attributes.address === poolAddress) ?? token.pools[0];
   if (!pool) return null;
   const isBase = pool.relationships.base_token.data.id === `solana_${token.meta.mint}`;
   const hourEnd = Math.floor(ts / 3600) * 3600 + 3600;
@@ -97,29 +97,29 @@ export async function poolHistory(token: TokenInfo, ts: number, budget: Budget):
   return historyFromCandles(o?.data?.attributes?.ohlcv_list ?? [], ts);
 }
 
-// Route coin first (CoinGecko id), else the most liquid pool. Never returns a zero price.
-// Budget errors propagate so the caller can stop the whole statement.
-export async function priceUsdAt(token: TokenInfo, ts: number, budget: Budget): Promise<PriceSource> {
-  return checkGap(await rawPriceUsdAt(token, ts, budget));
-}
+// Stablecoins: the CoinGecko coin price is enough.
+const STABLES = new Set(["EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"]);
+export const MAX_POOLS_TRIED = 3;
 
-async function rawPriceUsdAt(token: TokenInfo, ts: number, budget: Budget): Promise<PriceSource> {
+// Minute candles of up to 3 pools (most liquid today first: it may not have existed back then),
+// then the CoinGecko coin price (hourly points for older dates). Never returns a zero price.
+// Fetch errors propagate: the caller shows "price source unavailable", not a guess.
+export async function priceUsdAt(token: TokenInfo, ts: number, budget: Budget): Promise<PriceSource> {
   const { meta, pools } = token;
+  if (meta.coinId && STABLES.has(meta.mint)) {
+    const p = await coinRoute(meta.coinId, ts, budget);
+    if (p && p.usd) return checkGap(p);
+  }
+  let last: PriceSource | null = null;
+  for (const pool of pools.slice(0, MAX_POOLS_TRIED)) {
+    const p = checkGap(await poolRoute(meta.mint, pool, ts, budget));
+    if (p.status === "ok" && p.usd) return p;
+    last = p;
+  }
   if (meta.coinId) {
-    try {
-      const p = await coinRoute(meta.coinId, ts, budget);
-      if (p && p.usd) return p;
-    } catch (e) {
-      if (e instanceof BudgetError) throw e;
-    }
+    const p = await coinRoute(meta.coinId, ts, budget);
+    if (p && p.usd) return checkGap(p);
   }
-  if (!pools.length) return { status: "not_priced", reason: "No CoinGecko price and no trading pool found" };
-  try {
-    const p = await poolRoute(meta.mint, pools[0], ts, budget);
-    if (p.status === "ok" && !p.usd) return { ...p, status: "not_priced", usd: undefined, reason: "Pool price was zero" };
-    return p;
-  } catch (e) {
-    if (e instanceof BudgetError) throw e;
-    return { status: "not_priced", reason: "Price lookup failed, try again later" };
-  }
+  if (last) return { ...last, status: "not_priced", usd: undefined, reason: last.reason ?? "No trades near the payment time" };
+  return { status: "not_priced", reason: "No CoinGecko price and no trading pool found" };
 }
