@@ -304,7 +304,7 @@ test("request budget: child calls count against the parent, abort stops work", (
   const enc = await st.encodeLink({ c, sig });
   const dec = await st.decodeLink("#" + enc.fragment);
   const big = JSON.parse(JSON.stringify(c));
-  big.rows = Array.from({ length: 150 }, (_, i) => ({ ...c.rows[0], signature: bs58.encode(ed25519.utils.randomSecretKey()) + bs58.encode(ed25519.utils.randomSecretKey()), amount: Math.random().toFixed(9) }));
+  big.rows = Array.from({ length: 150 }, () => ({ ...c.rows[0], signature: bs58.encode(ed25519.utils.randomSecretKey()) + bs58.encode(ed25519.utils.randomSecretKey()), amount: Math.random().toFixed(9) }));
   big.excluded = Array.from({ length: 300 }, () => ({ signature: bs58.encode(ed25519.utils.randomSecretKey()).repeat(2), mint: fx.usdc }));
   const bigEnc = await st.encodeLink({ c: big, sig });
   const deflateB64 = async (text) => {
@@ -393,18 +393,42 @@ test("request budget: child calls count against the parent, abort stops work", (
 
   // Statement-level honesty: exclusion rules, coverage tied to rows.
   const bonk = "Bonk".padEnd(44, "z");
+  // The chain really shows 40 of this token arriving; the statement's rules would drop it.
+  const spamSig = "6".repeat(87) + "S"; // its own signature, so the cached USDC transaction is not reused
+  const spamTx = JSON.parse(JSON.stringify(vs.tx).replaceAll(fx.usdc, bonk).replaceAll(realSig, spamSig));
+  const spamChain = mock(spamTx, "ok");
   const spamNet = async (url, init) => {
     const u = String(url);
     if (u.includes(bonk) && u.includes("/info")) return json({ data: { attributes: { symbol: "BONKZ", name: "Spam", coingecko_coin_id: null, gt_score: 5 } } });
     if (u.includes(bonk) && u.includes("/pools")) return json({ data: [] });
-    return signedNet(url, init);
+    return spamChain(url, init);
   };
   const spam = JSON.parse(JSON.stringify(c));
   spam.rows[0].mint = bonk;
+  spam.rows[0].signature = spamSig;
   const spamFresh = await recheckOn(spamNet, spam);
   const spamCheck = st.checkRows(spam, spamFresh.rows)[0];
+  // A row whose transaction shows no incoming transfer of its mint: no CoinGecko call at all.
+  const ghost = JSON.parse(JSON.stringify(c));
+  ghost.rows[0].mint = "Ghost".padEnd(44, "z");
+  const cgCalls = [];
+  const watchNet = async (url, init) => {
+    const u = String(url);
+    if (/coingecko|geckoterminal/.test(u)) cgCalls.push(u);
+    return signedNet(url, init);
+  };
+  ghost.incomplete.scan = true; // skip the coverage read; this check is about prices
+  const ghostFresh = await recheckOn(watchNet, ghost);
+  const ghostCheck = st.checkRows(ghost, ghostFresh.rows)[0];
   const pair = { signature: realSig, mint: fx.usdc };
   const other = { signature: "4".repeat(88), mint: fx.usdc };
+  test("no incoming transfer of the row's mint on chain: the row fails and CoinGecko is not asked", () => {
+    assert.equal(ghostFresh.rows[0].amount, 0);
+    assert.equal(ghostCheck.ok, false);
+    assert.match(ghostCheck.reasons.join("; "), /amount on chain is 0, link says 40/);
+    assert.equal(cgCalls.filter((u) => u.includes("Ghost")).length, 0);
+    assert.equal(cgCalls.length, 0);
+  });
   test("a row the statement's own rules would exclude fails as 'token would be excluded'", () => {
     assert.equal(spamCheck.ok, false);
     assert.ok(spamCheck.reasons.includes("token would be excluded: Unlisted token with no trading pool"), spamCheck.reasons.join("; "));
@@ -470,6 +494,21 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(callsAfterForged, 0);
     for (const r of [rFuture, rLong, rDup]) assert.equal(r.status, 400);
     assert.match(rDup.body.error, /row repeats/i);
+  });
+  // Body limit: Content-Length first, then a streamed count, before any parsing.
+  let pulled = 0;
+  const endless = new ReadableStream({
+    pull(ctrl) {
+      pulled += 64 * 1024;
+      ctrl.enqueue(new Uint8Array(64 * 1024).fill(32));
+    },
+  });
+  const rDeclared = await POST(new Request("http://x/api/recheck", { method: "POST", headers: { "content-length": String(st.MAX_INFLATED_BYTES + 1) }, body: "{}" }));
+  const rStream = await POST(new Request("http://x/api/recheck", { method: "POST", body: endless, duplex: "half" }));
+  test("recheck body: a large Content-Length is refused at once, a long stream is cut right after 1 MB", () => {
+    assert.equal(rDeclared.status, 413);
+    assert.equal(rStream.status, 413);
+    assert.ok(pulled <= st.MAX_INFLATED_BYTES + 3 * 64 * 1024, `read ${pulled} bytes`);
   });
   test("a row outside the signed period is one red row, not a refused recheck", () => {
     assert.equal(rOut.status, 200);
