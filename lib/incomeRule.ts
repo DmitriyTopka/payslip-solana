@@ -2,49 +2,86 @@
 import type { IncomingTransfer } from "./types";
 
 export const SOL_MINT = "So11111111111111111111111111111111111111112";
-const FEE_TOLERANCE_SOL = 0.01; // fees and account rent the wallet may pay
+export const TOKEN_ACCOUNT_RENT_LAMPORTS = 2_039_280; // rent of one token account (0.00204 SOL)
 
-type TokenBalance = { owner?: string; mint: string; uiTokenAmount: { uiAmountString?: string; amount: string; decimals: number } };
+type TokenBalance = { accountIndex: number; owner?: string; mint: string; uiTokenAmount: { amount: string; decimals: number } };
 type AccountKey = string | { pubkey: string };
+export type ParsedIx = { program?: string; programId?: string; parsed?: { type?: string; info?: Record<string, unknown> } | string };
 export type ParsedTx = {
   blockTime?: number | null;
-  transaction: { signatures: string[]; message: { accountKeys: AccountKey[] } };
+  transaction: { signatures: string[]; message: { accountKeys: AccountKey[]; instructions?: ParsedIx[] } };
   meta: {
     err: unknown;
+    fee?: number;
     preBalances: number[];
     postBalances: number[];
     preTokenBalances?: TokenBalance[] | null;
     postTokenBalances?: TokenBalance[] | null;
+    innerInstructions?: { instructions: ParsedIx[] }[] | null;
   } | null;
 };
 
-function ui(b: TokenBalance) {
-  return Number(b.uiTokenAmount.amount) / 10 ** b.uiTokenAmount.decimals;
+function allIxs(tx: ParsedTx): ParsedIx[] {
+  return [...(tx.transaction.message.instructions ?? []), ...(tx.meta?.innerInstructions ?? []).flatMap((i) => i.instructions)];
+}
+const ixType = (ix: ParsedIx) => (typeof ix.parsed === "object" ? ix.parsed?.type : undefined);
+const ixInfo = (ix: ParsedIx) => (typeof ix.parsed === "object" ? ix.parsed?.info ?? {} : {}) as Record<string, string>;
+
+// Who sent `mint` to the wallet: owner of the source account of a transfer instruction.
+function senderOf(tx: ParsedTx, wallet: string, mint: string, keys: string[]): string | null {
+  const owners = new Map<string, { owner?: string; mint: string }>();
+  for (const b of [...(tx.meta?.preTokenBalances ?? []), ...(tx.meta?.postTokenBalances ?? [])]) owners.set(keys[b.accountIndex], { owner: b.owner, mint: b.mint });
+  for (const ix of allIxs(tx)) {
+    const t = ixType(ix);
+    const info = ixInfo(ix);
+    if (mint === SOL_MINT && ix.program === "system" && t === "transfer" && info.destination === wallet && info.source !== wallet) return info.source;
+    if ((t === "transfer" || t === "transferChecked") && ix.program?.startsWith("spl-token")) {
+      const dest = owners.get(info.destination);
+      if (!dest || dest.owner !== wallet || dest.mint !== mint) continue;
+      const src = owners.get(info.source)?.owner || info.authority || info.multisigAuthority;
+      if (src && src !== wallet) return src;
+    }
+  }
+  return null;
 }
 
-// Income = a mint balance of the wallet went up, and no other mint went down
-// in the same transaction (a small SOL drop for fees is allowed).
+// Income = a mint balance of the wallet went up, and nothing else went down in the same
+// transaction. The wallet may lose SOL only for its own fee plus one account rent.
+// A SOL gain no bigger than one rent in a tx that closes an account is a refund, not income.
 export function incomingFromTx(tx: ParsedTx, wallet: string): IncomingTransfer[] {
   const m = tx.meta;
   if (!m || m.err) return [];
   const keys = tx.transaction.message.accountKeys.map((k) => (typeof k === "string" ? k : k.pubkey));
-  const deltas = new Map<string, number>();
-  const add = (mint: string, v: number) => deltas.set(mint, (deltas.get(mint) ?? 0) + v);
-  for (const b of m.postTokenBalances ?? []) if (b.owner === wallet) add(b.mint, ui(b));
-  for (const b of m.preTokenBalances ?? []) if (b.owner === wallet) add(b.mint, -ui(b));
+  const raw = new Map<string, { units: bigint; decimals: number }>();
+  const add = (mint: string, units: bigint, decimals: number) => raw.set(mint, { units: (raw.get(mint)?.units ?? BigInt(0)) + units, decimals });
+  for (const b of m.postTokenBalances ?? []) if (b.owner === wallet) add(b.mint, BigInt(b.uiTokenAmount.amount), b.uiTokenAmount.decimals);
+  for (const b of m.preTokenBalances ?? []) if (b.owner === wallet) add(b.mint, -BigInt(b.uiTokenAmount.amount), b.uiTokenAmount.decimals);
   const idx = keys.indexOf(wallet);
-  if (idx >= 0) add(SOL_MINT, (m.postBalances[idx] - m.preBalances[idx]) / 1e9);
+  const solLamports = idx >= 0 ? BigInt(m.postBalances[idx] - m.preBalances[idx]) : BigInt(0);
+  // Wrapped SOL counts together with native SOL.
+  const wsol = raw.get(SOL_MINT);
+  const solTotal = solLamports + (wsol?.units ?? BigInt(0));
+  raw.delete(SOL_MINT);
 
-  const eps = 1e-12;
-  const ups = [...deltas].filter(([, d]) => d > eps);
-  const downs = [...deltas].filter(([mint, d]) => d < -eps && !(mint === SOL_MINT && d > -FEE_TOLERANCE_SOL));
-  if (!ups.length || downs.length) return [];
-  const sender = keys[0] && keys[0] !== wallet ? keys[0] : null;
+  const feePaid = keys[0] === wallet ? BigInt(m.fee ?? 5000) : BigInt(0);
+  const solAllowance = feePaid + BigInt(TOKEN_ACCOUNT_RENT_LAMPORTS);
+  const closes = allIxs(tx).some((ix) => ixType(ix) === "closeAccount");
+
+  const ups: [string, number][] = [];
+  for (const [mint, v] of raw) {
+    if (v.units < BigInt(0)) return []; // another token went out: swap or payment
+    if (v.units > BigInt(0)) ups.push([mint, Number(v.units) / 10 ** v.decimals]);
+  }
+  if (solTotal < -solAllowance) return []; // paid more SOL than fee + rent: a purchase
+  if (solTotal > BigInt(0)) {
+    const refund = closes && solTotal <= BigInt(TOKEN_ACCOUNT_RENT_LAMPORTS);
+    if (!refund) ups.push([SOL_MINT, Number(solTotal) / 1e9]);
+  }
   return ups.map(([mint, amount]) => ({
     signature: tx.transaction.signatures[0],
     time: tx.blockTime ?? 0,
     mint,
-    amount: Number(amount.toPrecision(12)),
-    sender,
+    amount,
+    sender: senderOf(tx, wallet, mint, keys),
   }));
 }

@@ -19,12 +19,25 @@ const test = (name, fn) => {
 test("swap is not income", () => {
   assert.deepEqual(incomingFromTx(fx.txs.swap_usdc_to_bonk, W), []);
 });
-test("incoming USDC is income, sender is the fee payer", () => {
+test("incoming USDC is income, sender is the source owner", () => {
   const r = incomingFromTx(fx.txs.incoming_usdc, W);
   assert.equal(r.length, 1);
   assert.equal(r[0].mint, fx.usdc);
   assert.equal(r[0].amount, 25);
-  assert.equal(r[0].sender, fx.txs.incoming_usdc.transaction.message.accountKeys[0].pubkey);
+  assert.equal(r[0].sender, fx.payer);
+});
+test("USDC sent to the wallet's token account (wallet not in keys) is income, sender is the source owner, not the relayer", () => {
+  const r = incomingFromTx(fx.txs.incoming_usdc_to_ata_via_relayer, W);
+  assert.equal(r.length, 1);
+  assert.equal(r[0].amount, 40);
+  assert.equal(r[0].sender, fx.payer);
+  assert.notEqual(r[0].sender, fx.relayer);
+});
+test("buying a token for 0.008 SOL is not income", () => {
+  assert.deepEqual(incomingFromTx(fx.txs.buy_bonk_for_0008_sol, W), []);
+});
+test("rent refund from closing a token account is not income", () => {
+  assert.deepEqual(incomingFromTx(fx.txs.rent_refund_on_close, W), []);
 });
 test("outgoing payment is not income", () => {
   assert.deepEqual(incomingFromTx(fx.txs.outgoing_usdc, W), []);
@@ -43,6 +56,7 @@ test("tiny SOL from a bot is income, then excluded as dust", () => {
   assert.equal(r.length, 1);
   assert.equal(r[0].mint, SOL_MINT);
   assert.equal(r[0].amount, 0.00001);
+  assert.equal(r[0].sender, fx.payer);
   const usd = r[0].amount * 230; // ~$0.0023
   const reason = exclusionReason({ coinId: "solana", gtScore: 90, maxReserveUsd: 1e7 }, usd);
   assert.match(reason, /Dust/);

@@ -1,5 +1,7 @@
 {
  "wallet": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+ "payer": "TestPayerBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+ "relayer": "TestRe1ayerCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
  "usdc": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
  "bonk": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
  "txs": {
@@ -20,22 +22,39 @@
        "pubkey": "Pool1",
        "signer": false,
        "writable": true
+      },
+      {
+       "pubkey": "WBonkAta",
+       "signer": false,
+       "writable": true
+      },
+      {
+       "pubkey": "WUsdcAta",
+       "signer": false,
+       "writable": true
       }
-     ]
+     ],
+     "instructions": []
     }
    },
    "meta": {
     "err": null,
+    "fee": 5000,
     "preBalances": [
      1000000000,
+     0,
+     0,
      0
     ],
     "postBalances": [
      999995000,
+     0,
+     0,
      0
     ],
     "preTokenBalances": [
      {
+      "accountIndex": 3,
       "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
       "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       "uiTokenAmount": {
@@ -45,6 +64,7 @@
       }
      },
      {
+      "accountIndex": 2,
       "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
       "mint": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
       "uiTokenAmount": {
@@ -56,6 +76,7 @@
     ],
     "postTokenBalances": [
      {
+      "accountIndex": 3,
       "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
       "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       "uiTokenAmount": {
@@ -65,6 +86,7 @@
       }
      },
      {
+      "accountIndex": 2,
       "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
       "mint": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
       "uiTokenAmount": {
@@ -73,7 +95,8 @@
        "uiAmountString": "450000.0"
       }
      }
-    ]
+    ],
+    "innerInstructions": []
    }
   },
   "incoming_usdc": {
@@ -93,23 +116,65 @@
        "pubkey": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
        "signer": false,
        "writable": true
+      },
+      {
+       "pubkey": "TestPayerUsdcAtaEEEEEEEEEEEEEEEEEEEEEEEEEE",
+       "signer": false,
+       "writable": true
+      },
+      {
+       "pubkey": "TestWa11etUsdcAtaDDDDDDDDDDDDDDDDDDDDDDDDD",
+       "signer": false,
+       "writable": true
+      }
+     ],
+     "instructions": [
+      {
+       "program": "spl-token",
+       "programId": "x",
+       "parsed": {
+        "type": "transferChecked",
+        "info": {
+         "source": "TestPayerUsdcAtaEEEEEEEEEEEEEEEEEEEEEEEEEE",
+         "destination": "TestWa11etUsdcAtaDDDDDDDDDDDDDDDDDDDDDDDDD",
+         "authority": "TestPayerBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+         "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+        }
+       }
       }
      ]
     }
    },
    "meta": {
     "err": null,
+    "fee": 5000,
     "preBalances": [
      5000000000,
-     1000000000
+     1000000000,
+     0,
+     0
     ],
     "postBalances": [
      4997955000,
-     1000000000
+     1000000000,
+     0,
+     0
     ],
-    "preTokenBalances": [],
+    "preTokenBalances": [
+     {
+      "accountIndex": 2,
+      "owner": "TestPayerBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "uiTokenAmount": {
+       "amount": "100000000",
+       "decimals": 6,
+       "uiAmountString": "100.0"
+      }
+     }
+    ],
     "postTokenBalances": [
      {
+      "accountIndex": 3,
       "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
       "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       "uiTokenAmount": {
@@ -119,6 +184,7 @@
       }
      },
      {
+      "accountIndex": 2,
       "owner": "TestPayerBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
       "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       "uiTokenAmount": {
@@ -127,7 +193,116 @@
        "uiAmountString": "75.0"
       }
      }
-    ]
+    ],
+    "innerInstructions": []
+   }
+  },
+  "incoming_usdc_to_ata_via_relayer": {
+   "blockTime": 1763635320,
+   "transaction": {
+    "signatures": [
+     "sigAta"
+    ],
+    "message": {
+     "accountKeys": [
+      {
+       "pubkey": "TestRe1ayerCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+       "signer": true,
+       "writable": true
+      },
+      {
+       "pubkey": "TestPayerUsdcAtaEEEEEEEEEEEEEEEEEEEEEEEEEE",
+       "signer": false,
+       "writable": true
+      },
+      {
+       "pubkey": "TestWa11etUsdcAtaDDDDDDDDDDDDDDDDDDDDDDDDD",
+       "signer": false,
+       "writable": true
+      },
+      {
+       "pubkey": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+       "signer": false,
+       "writable": true
+      }
+     ],
+     "instructions": [
+      {
+       "program": "spl-token",
+       "programId": "x",
+       "parsed": {
+        "type": "transferChecked",
+        "info": {
+         "source": "TestPayerUsdcAtaEEEEEEEEEEEEEEEEEEEEEEEEEE",
+         "destination": "TestWa11etUsdcAtaDDDDDDDDDDDDDDDDDDDDDDDDD",
+         "authority": "TestPayerBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+         "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+        }
+       }
+      }
+     ]
+    }
+   },
+   "meta": {
+    "err": null,
+    "fee": 5000,
+    "preBalances": [
+     5000000000,
+     0,
+     0,
+     0
+    ],
+    "postBalances": [
+     4999995000,
+     0,
+     0,
+     0
+    ],
+    "preTokenBalances": [
+     {
+      "accountIndex": 1,
+      "owner": "TestPayerBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "uiTokenAmount": {
+       "amount": "100000000",
+       "decimals": 6,
+       "uiAmountString": "100.0"
+      }
+     },
+     {
+      "accountIndex": 2,
+      "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "uiTokenAmount": {
+       "amount": "5000000",
+       "decimals": 6,
+       "uiAmountString": "5.0"
+      }
+     }
+    ],
+    "postTokenBalances": [
+     {
+      "accountIndex": 1,
+      "owner": "TestPayerBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "uiTokenAmount": {
+       "amount": "60000000",
+       "decimals": 6,
+       "uiAmountString": "60.0"
+      }
+     },
+     {
+      "accountIndex": 2,
+      "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "uiTokenAmount": {
+       "amount": "45000000",
+       "decimals": 6,
+       "uiAmountString": "45.0"
+      }
+     }
+    ],
+    "innerInstructions": []
    }
   },
   "incoming_sol_dust": {
@@ -148,11 +323,26 @@
        "signer": false,
        "writable": true
       }
+     ],
+     "instructions": [
+      {
+       "program": "system",
+       "programId": "x",
+       "parsed": {
+        "type": "transfer",
+        "info": {
+         "source": "TestPayerBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+         "destination": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+         "lamports": 10000
+        }
+       }
+      }
      ]
     }
    },
    "meta": {
     "err": null,
+    "fee": 5000,
     "preBalances": [
      5000000000,
      1000000000
@@ -162,7 +352,8 @@
      1000010000
     ],
     "preTokenBalances": [],
-    "postTokenBalances": []
+    "postTokenBalances": [],
+    "innerInstructions": []
    }
   },
   "outgoing_usdc": {
@@ -182,22 +373,39 @@
        "pubkey": "TestPayerBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
        "signer": false,
        "writable": true
+      },
+      {
+       "pubkey": "TestWa11etUsdcAtaDDDDDDDDDDDDDDDDDDDDDDDDD",
+       "signer": false,
+       "writable": true
+      },
+      {
+       "pubkey": "TestPayerUsdcAtaEEEEEEEEEEEEEEEEEEEEEEEEEE",
+       "signer": false,
+       "writable": true
       }
-     ]
+     ],
+     "instructions": []
     }
    },
    "meta": {
     "err": null,
+    "fee": 5000,
     "preBalances": [
      1000000000,
+     0,
+     0,
      0
     ],
     "postBalances": [
      999995000,
+     0,
+     0,
      0
     ],
     "preTokenBalances": [
      {
+      "accountIndex": 2,
       "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
       "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       "uiTokenAmount": {
@@ -209,6 +417,7 @@
     ],
     "postTokenBalances": [
      {
+      "accountIndex": 2,
       "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
       "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       "uiTokenAmount": {
@@ -218,6 +427,7 @@
       }
      },
      {
+      "accountIndex": 3,
       "owner": "TestPayerBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
       "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       "uiTokenAmount": {
@@ -226,7 +436,8 @@
        "uiAmountString": "25.0"
       }
      }
-    ]
+    ],
+    "innerInstructions": []
    }
   },
   "failed_incoming": {
@@ -246,8 +457,14 @@
        "pubkey": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
        "signer": false,
        "writable": true
+      },
+      {
+       "pubkey": "TestWa11etUsdcAtaDDDDDDDDDDDDDDDDDDDDDDDDD",
+       "signer": false,
+       "writable": true
       }
-     ]
+     ],
+     "instructions": []
     }
    },
    "meta": {
@@ -257,17 +474,21 @@
       "Custom"
      ]
     },
+    "fee": 5000,
     "preBalances": [
      5000000000,
-     1000000000
+     1000000000,
+     0
     ],
     "postBalances": [
      4999995000,
-     1000000000
+     1000000000,
+     0
     ],
     "preTokenBalances": [],
     "postTokenBalances": [
      {
+      "accountIndex": 2,
       "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
       "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
       "uiTokenAmount": {
@@ -276,7 +497,8 @@
        "uiAmountString": "25.0"
       }
      }
-    ]
+    ],
+    "innerInstructions": []
    }
   },
   "self_paid_claim": {
@@ -296,23 +518,33 @@
        "pubkey": "Distributor",
        "signer": false,
        "writable": true
+      },
+      {
+       "pubkey": "WBonkAta",
+       "signer": false,
+       "writable": true
       }
-     ]
+     ],
+     "instructions": []
     }
    },
    "meta": {
     "err": null,
+    "fee": 5000,
     "preBalances": [
      1000000000,
+     0,
      0
     ],
     "postBalances": [
-     997955000,
-     0
+     997955720,
+     0,
+     2039280
     ],
     "preTokenBalances": [],
     "postTokenBalances": [
      {
+      "accountIndex": 2,
       "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
       "mint": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
       "uiTokenAmount": {
@@ -321,7 +553,137 @@
        "uiAmountString": "1000.0"
       }
      }
-    ]
+    ],
+    "innerInstructions": []
+   }
+  },
+  "buy_bonk_for_0008_sol": {
+   "blockTime": 1763635320,
+   "transaction": {
+    "signatures": [
+     "sigBuy"
+    ],
+    "message": {
+     "accountKeys": [
+      {
+       "pubkey": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+       "signer": true,
+       "writable": true
+      },
+      {
+       "pubkey": "Pool1",
+       "signer": false,
+       "writable": true
+      },
+      {
+       "pubkey": "WBonkAta",
+       "signer": false,
+       "writable": true
+      }
+     ],
+     "instructions": []
+    }
+   },
+   "meta": {
+    "err": null,
+    "fee": 5000,
+    "preBalances": [
+     1000000000,
+     0,
+     0
+    ],
+    "postBalances": [
+     991995000,
+     8000000,
+     0
+    ],
+    "preTokenBalances": [
+     {
+      "accountIndex": 2,
+      "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "mint": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+      "uiTokenAmount": {
+       "amount": "0",
+       "decimals": 5,
+       "uiAmountString": "0.0"
+      }
+     }
+    ],
+    "postTokenBalances": [
+     {
+      "accountIndex": 2,
+      "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "mint": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+      "uiTokenAmount": {
+       "amount": "90000000000",
+       "decimals": 5,
+       "uiAmountString": "900000.0"
+      }
+     }
+    ],
+    "innerInstructions": []
+   }
+  },
+  "rent_refund_on_close": {
+   "blockTime": 1763635320,
+   "transaction": {
+    "signatures": [
+     "sigClose"
+    ],
+    "message": {
+     "accountKeys": [
+      {
+       "pubkey": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+       "signer": true,
+       "writable": true
+      },
+      {
+       "pubkey": "WOldAta",
+       "signer": false,
+       "writable": true
+      }
+     ],
+     "instructions": [
+      {
+       "program": "spl-token",
+       "programId": "x",
+       "parsed": {
+        "type": "closeAccount",
+        "info": {
+         "account": "WOldAta",
+         "destination": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+         "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        }
+       }
+      }
+     ]
+    }
+   },
+   "meta": {
+    "err": null,
+    "fee": 5000,
+    "preBalances": [
+     1000000000,
+     2039280
+    ],
+    "postBalances": [
+     1002034280,
+     0
+    ],
+    "preTokenBalances": [
+     {
+      "accountIndex": 1,
+      "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "mint": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+      "uiTokenAmount": {
+       "amount": "0",
+       "decimals": 5,
+       "uiAmountString": "0.0"
+      }
+     }
+    ],
+    "postTokenBalances": [],
+    "innerInstructions": []
    }
   }
  }
