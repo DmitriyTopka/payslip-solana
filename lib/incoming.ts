@@ -7,6 +7,8 @@ import type { IncomingTransfer } from "./types";
 export { incomingFromTx, SOL_MINT } from "./incomeRule";
 
 const RPC = () => process.env.SOLANA_RPC || "https://solana-rpc.publicnode.com";
+// publicnode blocks getTokenAccountsByOwner, so that one call can go to a second endpoint.
+const RPC_ACCOUNTS = () => process.env.SOLANA_RPC_ACCOUNTS || "https://api.mainnet-beta.solana.com";
 export const PAGE_SIZE = 100;
 export const MAX_PAGES = 3; // at most 300 signatures looked at, in or out of the period
 export const MAX_TX = 300;
@@ -14,9 +16,9 @@ export const DEADLINE_MS = 25_000;
 
 type SigInfo = { signature: string; blockTime: number | null; err: unknown };
 
-async function rpc<T>(method: string, params: unknown[], ttlMs: number, budget: Budget): Promise<T> {
+async function rpc<T>(method: string, params: unknown[], ttlMs: number, budget: Budget, url = RPC()): Promise<T> {
   const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
-  const j = await cachedJson<{ result?: T; error?: { code?: number } }>(RPC(), { ttlMs, body, budget });
+  const j = await cachedJson<{ result?: T; error?: { code?: number } }>(url, { ttlMs, body, budget });
   if (j.error) throw new Error(`RPC ${method} error ${j.error.code ?? ""}`);
   return j.result as T;
 }
@@ -60,8 +62,18 @@ export async function fetchIncoming(wallet: string, fromTs: number, toTs: number
   try {
     const addrs = [wallet];
     for (const programId of TOKEN_PROGRAMS) {
-      const r = await rpc<TokenAccounts>("getTokenAccountsByOwner", [wallet, { programId }, { encoding: "base64", dataSlice: { offset: 0, length: 0 } }], 10 * 60_000, budget);
-      addrs.push(...r.value.map((a) => a.pubkey));
+      const params = [wallet, { programId }, { encoding: "base64", dataSlice: { offset: 0, length: 0 } }];
+      let r: TokenAccounts | null = null;
+      for (const url of [RPC(), RPC_ACCOUNTS()]) {
+        try {
+          r = await rpc<TokenAccounts>("getTokenAccountsByOwner", params, 10 * 60_000, budget, url);
+          break;
+        } catch (e) {
+          if (e instanceof BudgetError) throw e;
+        }
+      }
+      if (r) addrs.push(...r.value.map((a) => a.pubkey));
+      else truncated = true; // token accounts unknown: only direct transfers are seen
     }
     if (addrs.length > 1 + MAX_TOKEN_ACCOUNTS) { addrs.length = 1 + MAX_TOKEN_ACCOUNTS; truncated = true; }
     for (const a of addrs) {
