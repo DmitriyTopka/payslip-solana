@@ -143,15 +143,19 @@ export default function Statement({ demoWallet }: { demoWallet?: string | null }
         const r = await fetch(`/api/payslip?${q}`);
         const j = await r.json();
         if (r.status === 202 || r.status === 429) {
-          const p = (j as Computing).progress;
-          const key = JSON.stringify(p ?? null);
+          // Only a 202 that reports progress counts as movement. A 429 (no free slot) or an
+          // empty progress keeps the previous key, so the 90 s clock keeps running.
+          const p = r.status === 202 ? (j as Computing).progress : null;
+          const moved = p != null && Object.values(p).some((v) => v != null);
+          const key = moved ? JSON.stringify(p) : lastKey;
           if (key !== lastKey) {
             lastKey = key;
             lastMove = Date.now();
           } else if (Date.now() - lastMove > 90_000) {
             throw new Error("No progress for 90 seconds. Try again in a few minutes, the work done so far is kept.");
           }
-          if (p?.rowsTotal != null) setProgress(`Pricing payments: ${p.rowsPriced ?? 0} of ${p.rowsTotal}`);
+          if (r.status === 429) setProgress("Waiting for a free slot...");
+          else if (p?.rowsTotal != null) setProgress(`Pricing payments: ${p.rowsPriced ?? 0} of ${p.rowsTotal}`);
           else if (p?.transactionsTotal != null) setProgress(`Reading transactions: ${p.transactionsRead ?? 0} of ${p.transactionsTotal}`);
           else setProgress("Listing transactions of the period...");
           await new Promise((res) => setTimeout(res, 2500));
