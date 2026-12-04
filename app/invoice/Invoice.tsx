@@ -2,7 +2,7 @@
 
 import qrcode from "qrcode-generator";
 import { useEffect, useMemo, useState } from "react";
-import { invoiceRef, invoiceUrl, MAX_INVOICE, usdcFor, validInvoiceNumber, type InvoiceStatus } from "@/lib/invoice";
+import { invoiceRef, invoiceUrl, MAX_INVOICE, MAX_USDC, parseAmount, usdcFor, validInvoiceNumber, type InvoiceStatus } from "@/lib/invoice";
 import { CURRENCIES, type Currency } from "@/lib/types";
 
 const ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -73,10 +73,13 @@ export default function Invoice() {
   }, [currency]);
 
   const n = Number(number);
-  const fiatAmount = Number(amount.replace(/[\s,]/g, ""));
+  const fiatAmount = parseAmount(amount) ?? 0;
   const okRecipient = ADDRESS.test(recipient.trim());
   const okNumber = validInvoiceNumber(n);
-  const usdcAmount = quote && fiatAmount > 0 ? usdcFor(fiatAmount, quote.price) : null;
+  const rawUsdc = quote && fiatAmount > 0 ? usdcFor(fiatAmount, quote.price) : null;
+  const tooBig = rawUsdc != null && Number(rawUsdc) > MAX_USDC;
+  const usdcAmount = tooBig ? null : rawUsdc;
+  const badAmount = amount.trim() !== "" && !(fiatAmount > 0);
   const link = okRecipient && okNumber && usdcAmount ? invoiceUrl(recipient.trim(), n, usdcAmount) : null;
 
   useEffect(() => {
@@ -141,6 +144,8 @@ export default function Invoice() {
             </label>
           </div>
           {!okNumber && <p className="text-xs text-red-700">The invoice number must be a whole number from 1 to {MAX_INVOICE}.</p>}
+          {badAmount && <p className="text-xs text-red-700">Type the amount as 1500,50 or 1 500.50: one decimal separator, up to 2 decimals.</p>}
+          {tooBig && <p className="text-xs text-red-700">An invoice can be at most {MAX_USDC.toLocaleString("en-US")} USDC.</p>}
           <label className="text-sm">
             <span className="mb-1 block text-slate-600">Description</span>
             <input value={description} onChange={(e) => setDescription(e.target.value)} maxLength={120} placeholder="Logo design, November" className={input} />

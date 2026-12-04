@@ -609,6 +609,18 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.ok(pay.raw.endsWith("&label=Payslip&message=Invoice%207"), pay.raw);
     assert.equal(inv.solanaPayUrl({ recipient: recipientA, amount: "1", reference: refA7, label: "A & B", message: "n°7/8" }).split("label=")[1], "A%20%26%20B&message=n%C2%B07%2F8");
   });
+  test("invoice amount: comma is the decimal separator, spaces split thousands, a ceiling on both sides, never an exponent", () => {
+    assert.equal(inv.parseAmount("1500,50"), 1500.5);
+    assert.equal(inv.parseAmount("1 500.50"), 1500.5);
+    assert.equal(inv.parseAmount("1\u00a0500,5"), 1500.5);
+    assert.equal(inv.parseAmount("20000"), 20000);
+    for (const bad of ["1,500.50", "1.500,50", "1,5,0", "1e5", "-3", "0", "", "abc", "1500,505", "1234567890123456"]) assert.equal(inv.parseAmount(bad), null, bad);
+    assert.equal(inv.validUsdc("441.31"), 441.31);
+    assert.equal(inv.validUsdc(String(inv.MAX_USDC)), inv.MAX_USDC);
+    for (const bad of ["10000000.01", "1e3", "0", "-1", "1.1234567", " 5", null]) assert.equal(inv.validUsdc(bad), null, String(bad));
+    const top = inv.usdcFor(999_999_999_999_999, 0.0001);
+    assert.match(inv.payAmount(top), /^\d+$/); // even far over the ceiling, no exponent
+  });
   // The signed wallet's 40 USDC payment, with the reference of invoice 7 as one more read-only key.
   const invSig = "8".repeat(87) + "S";
   const invTx = JSON.parse(JSON.stringify(vs.tx).replaceAll(realSig, invSig));

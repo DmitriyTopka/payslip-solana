@@ -5,7 +5,7 @@ import { usdcQuote } from "@/lib/fiat";
 import { aborted, admit, ADDRESS, allow, bad, clientIp, safeLog } from "@/lib/guard";
 import { isTransient } from "@/lib/http";
 import { checkInvoice } from "@/lib/incoming";
-import { validInvoiceNumber } from "@/lib/invoice";
+import { MAX_USDC, validInvoiceNumber, validUsdc } from "@/lib/invoice";
 import { maxCalls, REQUEST_DEADLINE_MS } from "@/lib/payslip";
 import { CURRENCIES, type Currency } from "@/lib/types";
 
@@ -36,10 +36,10 @@ export async function GET(req: Request) {
   // Status: ?recipient=&number=&amount=
   const recipient = (q.get("recipient") || "").trim();
   const n = Number(q.get("number"));
-  const amount = Number(q.get("amount"));
+  const amount = validUsdc(q.get("amount"));
   if (!ADDRESS.test(recipient)) return bad("That does not look like a Solana wallet address.");
   if (!validInvoiceNumber(n)) return bad("The invoice number must be a whole number from 1 to 500.");
-  if (!(amount > 0) || amount > 1e9) return bad("The USDC amount must be above zero.");
+  if (amount == null) return bad(`The USDC amount must be a plain number above zero and at most ${MAX_USDC.toLocaleString("en-US")}.`);
   const release = admit(ip, `invoice:${recipient}:${n}`, "Too many checks in a minute. Wait a little and try again.");
   if (release instanceof Response) return release;
   try {

@@ -55,6 +55,25 @@ export function invoiceOf(tx: ParsedTx, wallet: string, mint: string): number | 
   return ns.length === 1 ? ns[0] : null;
 }
 
+// Largest invoice in USDC. Far below the point where a number would be written with an exponent.
+export const MAX_USDC = 10_000_000;
+
+// A typed amount: comma or point as the decimal separator, spaces between thousands, up to 2
+// decimals. "1500,50" and "1 500.50" are 1500.5. Anything else, both separators included, is null.
+export function parseAmount(text: string): number | null {
+  const s = text.replace(/[\s\u00a0\u202f]/g, "");
+  if (!/^\d{1,15}([.,]\d{1,2})?$/.test(s)) return null;
+  const n = Number(s.replace(",", "."));
+  return n > 0 ? n : null;
+}
+
+// The USDC amount a status check takes: a plain decimal up to 6 places, above 0, at most MAX_USDC.
+export function validUsdc(text: string | null): number | null {
+  if (!text || !/^\d{1,9}(\.\d{1,6})?$/.test(text)) return null;
+  const n = Number(text);
+  return n > 0 && n <= MAX_USDC ? n : null;
+}
+
 // USDC for a fiat amount at a USDC price in that fiat, rounded up to the cent so the payment is
 // never below the invoice.
 export function usdcFor(fiat: number, usdcPrice: number): string {
