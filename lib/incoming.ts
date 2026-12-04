@@ -5,7 +5,7 @@ import { orderTokenAccounts, parseTokenAccounts, type TokenAccountInfo } from ".
 import { Budget, BudgetError } from "./budget";
 import { cachedJson, FOREVER, snapshotGet, snapshotSet } from "./http";
 import { incomingFromTx, type ParsedTx } from "./incomeRule";
-import { JobsBusy, runWorkers, startOrJoin } from "./jobs";
+import { ClientBusy, JobsBusy, runWorkers, startOrJoin } from "./jobs";
 import type { IncomingTransfer } from "./types";
 
 export { incomingFromTx, SOL_MINT } from "./incomeRule";
@@ -42,18 +42,14 @@ async function rpc<T>(method: string, params: unknown[], ttlMs: number, budget: 
   return j.result as T;
 }
 
-// Signatures of one address inside the period, newest first. Stops at MAX_TX: older ones cannot be in the newest MAX_TX overall.
-// complete = every signature of the period is seen: either one older than the period start was reached,
-// MAX_TX were collected, or an archival source returned an empty page after the last one.
-// oldestSeen tells how far back the source went when it is not complete.
-async function signaturesOf(addr: string, fromTs: number, toTs: number, budget: Budget, pages: { n: number }) {
-  const sigs: SigInfo[] = [];
+// Pages of signatures of one address, newest first, fetched until the answer is known
+// (an empty page, a signature older than the period, MAX_TX collected) or maxPages.
+// Which of these pages count is decided later by replay(), in a fixed address order.
+async function pagesOf(addr: string, fromTs: number, toTs: number, budget: Budget, maxPages: number): Promise<SigInfo[][]> {
+  const pages: SigInfo[][] = [];
   let before: string | undefined;
-  let oldestSeen: number | null = null;
-  for (let p = 0; ; p++) {
-    if (sigs.length >= MAX_TX) return { sigs, complete: true, oldestSeen };
-    if (p >= MAX_PAGES || pages.n >= MAX_TOTAL_PAGES) return { sigs, complete: false, oldestSeen };
-    pages.n++;
+  let inPeriod = 0;
+  while (pages.length < maxPages && inPeriod < MAX_TX) {
     const page = await rpc<SigInfo[]>(
       "getSignaturesForAddress",
       [addr, { limit: PAGE_SIZE, ...(before ? { before } : {}) }],
@@ -61,15 +57,34 @@ async function signaturesOf(addr: string, fromTs: number, toTs: number, budget: 
       budget,
       RPC_HISTORY(),
     );
+    pages.push(page);
+    if (!page.length) break;
+    if (page.some((s) => s.blockTime != null && s.blockTime < fromTs)) break;
+    inPeriod += page.filter((s) => s.blockTime != null && s.blockTime <= toTs && !s.err).length;
+    before = page[page.length - 1].signature;
+  }
+  return pages;
+}
+
+// Signatures of one address inside the period from its first `allowed` pages. Pure.
+// complete = every signature of the period is seen: either one older than the period start was reached,
+// MAX_TX were collected, or an archival source returned an empty page after the last one.
+// oldestSeen tells how far back the source went when it is not complete. used = pages counted.
+export function replay(pages: SigInfo[][], allowed: number, fromTs: number, toTs: number, archival: boolean) {
+  const sigs: SigInfo[] = [];
+  let oldestSeen: number | null = null;
+  for (let p = 0; ; p++) {
+    if (sigs.length >= MAX_TX) return { sigs, complete: true, oldestSeen, used: p };
+    if (p >= allowed || p >= pages.length) return { sigs, complete: false, oldestSeen, used: p };
+    const page = pages[p];
     // A short or empty page is not proof that history ended: some RPCs prune old signatures.
-    if (!page.length) return { sigs, complete: HISTORY_ARCHIVAL(), oldestSeen };
+    if (!page.length) return { sigs, complete: archival, oldestSeen, used: p + 1 };
     for (const s of page) {
       if (s.blockTime == null) continue;
       oldestSeen = s.blockTime;
-      if (s.blockTime < fromTs) return { sigs, complete: true, oldestSeen };
+      if (s.blockTime < fromTs) return { sigs, complete: true, oldestSeen, used: p + 1 };
       if (s.blockTime <= toTs && !s.err) sigs.push(s);
     }
-    before = page[page.length - 1].signature;
   }
 }
 
@@ -81,7 +96,7 @@ const ddmm = (ts: number) => {
 type Snapshot = { sigs: { signature: string; blockTime: number }[]; truncated: boolean; reasons: string[]; takenAt: number };
 
 // Lists the covered transactions once and freezes the list (10 min for a period that ends now).
-async function coveredSignatures(wallet: string, fromTs: number, toTs: number, budget: Budget): Promise<Snapshot> {
+export async function coveredSignatures(wallet: string, fromTs: number, toTs: number, budget: Budget): Promise<Snapshot> {
   const name = `scan:v3:${RPC_HISTORY()}:${wallet}:${fromTs}:${toTs}`;
   const live = toTs * 1000 > Date.now() - 3600_000;
   const snap = await snapshotGet<Snapshot>(name, live ? 10 * 60_000 : FOREVER);
@@ -110,19 +125,26 @@ async function coveredSignatures(wallet: string, fromTs: number, toTs: number, b
   }
   // Wallet first, then stablecoin and larger accounts; the page cap cuts the tail.
   const addrs = [wallet, ...orderTokenAccounts(accounts).map((a) => a.pubkey)];
-  const pages = { n: 0 };
+  let pagesUsed = 0;
+  let capped = false; // the page cap, not the data, ended the listing
   const bySig = new Map<string, SigInfo>();
   let skipped = 0;
   let historyFrom: number | null = null; // latest "history starts here" among incomplete addresses
-  // Addresses in batches, in order: a page of mainnet-beta takes about 6 s, one by one a wallet
-  // with 20 token accounts needed two minutes just to list. The page cap still cuts the tail.
-  for (let i = 0; i < addrs.length; i += LIST_PARALLEL) {
-    if (pages.n >= MAX_TOTAL_PAGES) {
+  // Addresses are fetched LIST_PARALLEL at a time (a mainnet-beta page takes about 6 s), but the
+  // MAX_TOTAL_PAGES pages are handed out in address order, as if read one by one: who answers
+  // first never changes which pages count, so the same wallet always gives the same coverage.
+  let i = 0;
+  while (i < addrs.length) {
+    const left = MAX_TOTAL_PAGES - pagesUsed;
+    if (left <= 0) {
       truncated = true; // addresses left unread
+      capped = true;
       break;
     }
-    const batch = addrs.slice(i, i + LIST_PARALLEL);
-    const results = await Promise.allSettled(batch.map((a) => signaturesOf(a, fromTs, toTs, budget, pages)));
+    const batch = addrs.slice(i, i + Math.min(LIST_PARALLEL, left));
+    i += batch.length;
+    const maxPages = Math.min(MAX_PAGES, left);
+    const results = await Promise.allSettled(batch.map((a) => pagesOf(a, fromTs, toTs, budget, maxPages)));
     results.forEach((r, j) => {
       if (r.status === "rejected") {
         if (!(r.reason instanceof RpcError) || batch[j] === wallet) throw r.reason;
@@ -130,9 +152,12 @@ async function coveredSignatures(wallet: string, fromTs: number, toTs: number, b
         truncated = true;
         return;
       }
-      const { sigs, complete, oldestSeen } = r.value;
+      const allowed = Math.min(MAX_PAGES, MAX_TOTAL_PAGES - pagesUsed);
+      const { sigs, complete, oldestSeen, used } = replay(r.value, allowed, fromTs, toTs, HISTORY_ARCHIVAL());
+      pagesUsed += used;
       if (!complete) {
         truncated = true;
+        if (allowed < MAX_PAGES && used >= allowed) capped = true;
         if (oldestSeen != null && oldestSeen > fromTs) historyFrom = Math.max(historyFrom ?? 0, oldestSeen);
       }
       for (const s of sigs) bySig.set(s.signature, s);
@@ -140,7 +165,7 @@ async function coveredSignatures(wallet: string, fromTs: number, toTs: number, b
   }
   if (historyFrom != null) reasons.push(`History before ${ddmm(historyFrom)} is not available from this data source`);
   if (skipped) reasons.push(`${skipped} token ${skipped === 1 ? "account" : "accounts"} could not be read`);
-  if (pages.n >= MAX_TOTAL_PAGES) reasons.push("Too many token accounts to read in one statement");
+  if (capped) reasons.push("Too many token accounts to read in one statement");
   const sorted = [...bySig.values()].sort((x, y) => (y.blockTime ?? 0) - (x.blockTime ?? 0) || (x.signature < y.signature ? -1 : 1));
   if (sorted.length > MAX_TX) {
     sorted.length = MAX_TX;
@@ -157,11 +182,14 @@ type ReadResult = { out: IncomingTransfer[]; unreadable: number };
 export const TX_WORKERS = 16; // mainnet-beta concurrency is capped adaptively in lib/http
 const JOB_DEADLINE_MS = 10 * 60_000;
 
-// One background reader per client and frozen transaction list (lib/jobs). It outlives the HTTP
+// Who a background reader belongs to: the client IP and its statement (address, period, currency).
+export type JobOwner = { client: string; statement: string };
+
+// One background reader per client and statement, on one frozen transaction list (lib/jobs). It outlives the HTTP
 // request: the request waits up to its own deadline, the next poll joins the same job.
 // Signatures with an error and duplicates were already dropped when the list was frozen.
-function readTransactions(client: string, key: string, wallet: string, snap: Snapshot) {
-  return startOrJoin<ReadResult>(client, key, async (signal, progress) => {
+function readTransactions(owner: JobOwner, key: string, wallet: string, snap: Snapshot) {
+  return startOrJoin<ReadResult>(owner.client, owner.statement, key, async (signal, progress) => {
     const budget = new Budget(MAX_TX * 2 * 6, JOB_DEADLINE_MS, signal); // primary + archival, with retries
     progress.read = 0;
     progress.total = snap.sigs.length;
@@ -191,14 +219,16 @@ function readTransactions(client: string, key: string, wallet: string, snap: Sna
 
 // Throws BudgetError or a transient HttpError when the scan cannot finish now: the caller answers "retry".
 // `progress` is filled as the scan goes, so a "retry" answer can say how far it got.
-export async function fetchIncoming(wallet: string, fromTs: number, toTs: number, budget: Budget, progress?: ScanProgress, client = "local") {
+export async function fetchIncoming(wallet: string, fromTs: number, toTs: number, budget: Budget, progress?: ScanProgress, owner?: JobOwner) {
   const snap = await coveredSignatures(wallet, fromTs, toTs, budget);
   const key = `${wallet}:${fromTs}:${toTs}:${snap.takenAt}`;
   let job;
   try {
-    job = readTransactions(client, key, wallet, snap); // joining refreshes the job's "last polled" time
+    // Joining refreshes the job's "last polled" time.
+    job = readTransactions(owner ?? { client: "local", statement: `${wallet}:${fromTs}:${toTs}` }, key, wallet, snap);
   } catch (e) {
-    if (e instanceof JobsBusy) throw new BudgetError("calls"); // busy: the caller answers "retry"
+    // Busy: the caller answers "retry". The route normally stops these before they get here.
+    if (e instanceof JobsBusy || e instanceof ClientBusy) throw new BudgetError("calls");
     throw e;
   }
   const tick = () => {
@@ -211,20 +241,23 @@ export async function fetchIncoming(wallet: string, fromTs: number, toTs: number
   const timer = setInterval(tick, 250);
   let res: ReadResult;
   let stop: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
   try {
     res = await Promise.race([
-      // A job cancelled by a newer request of the same client: this request just answers "retry".
+      // A job cancelled (unpolled, or replaced after its list expired): this request just answers "retry".
       job.done.catch((e) => {
         throw job.ctrl.signal.aborted ? new BudgetError("deadline") : e;
       }),
       new Promise<never>((_, reject) => {
         stop = setTimeout(() => reject(new BudgetError("deadline")), Math.max(0, budget.remainingMs()));
-        budget.signal?.addEventListener("abort", () => reject(new BudgetError("aborted")), { once: true });
+        onAbort = () => reject(new BudgetError("aborted"));
+        budget.signal?.addEventListener("abort", onAbort, { once: true });
       }),
     ]);
   } finally {
     clearInterval(timer);
     clearTimeout(stop);
+    if (onAbort) budget.signal?.removeEventListener("abort", onAbort);
     tick();
   }
   const reasons = [...snap.reasons];
@@ -235,13 +268,14 @@ export async function fetchIncoming(wallet: string, fromTs: number, toTs: number
   }
   const out = [...res.out].sort((a, b) => a.time - b.time || (a.signature < b.signature ? -1 : 1) || (a.mint < b.mint ? -1 : 1));
   const times = snap.sigs.map((s) => s.blockTime);
-  const live = toTs * 1000 > Date.now() - 3600_000;
+  // "As of" only when the period ends today (UTC): older periods are final.
+  const endsToday = new Date(toTs * 1000).toISOString().slice(0, 10) === new Date().toISOString().slice(0, 10);
   return {
     transfers: out,
     signaturesScanned: snap.sigs.length,
     truncated,
     reasons,
-    asOf: live ? snap.takenAt : null, // the list was frozen at this moment
+    asOf: endsToday ? snap.takenAt : null, // the list was frozen at this moment
     coverage: times.length ? { from: Math.min(...times), to: Math.max(...times), count: times.length } : null,
   };
 }
