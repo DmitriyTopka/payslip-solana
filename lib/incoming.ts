@@ -1,5 +1,6 @@
 // Incoming payments of a wallet for a period, read from Solana RPC.
 import { Budget, BudgetError } from "./budget";
+import { orderTokenAccounts, parseTokenAccounts, type TokenAccountInfo } from "./accounts";
 import { cachedJson, FOREVER } from "./http";
 import { incomingFromTx, type ParsedTx } from "./incomeRule";
 import type { IncomingTransfer } from "./types";
@@ -24,10 +25,10 @@ async function rpc<T>(method: string, params: unknown[], ttlMs: number, budget: 
 }
 
 const TOKEN_PROGRAMS = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"];
-export const MAX_TOKEN_ACCOUNTS = 20;
-export const MAX_TOTAL_PAGES = 15;
+export const MAX_TOTAL_PAGES = 40; // signature pages per request, wallet and token accounts together
+const ACCOUNT_LOOKUPS = TOKEN_PROGRAMS.length * 2; // two programs, primary RPC plus fallback
 
-type TokenAccounts = { value: { pubkey: string }[] };
+type TokenAccounts = { value: Parameters<typeof parseTokenAccounts>[0] };
 
 // Signatures of one address inside the period, newest first, up to MAX_PAGES pages.
 async function signaturesOf(addr: string, fromTs: number, toTs: number, budget: Budget, pageCounter: { n: number }) {
@@ -55,14 +56,14 @@ async function signaturesOf(addr: string, fromTs: number, toTs: number, budget: 
 // `parent` is the request budget; this phase gets its own call cap and deadline inside it.
 // Transfers to a token account do not list the wallet itself, so token accounts are scanned too.
 export async function fetchIncoming(wallet: string, fromTs: number, toTs: number, parent: Budget) {
-  const budget = parent.child(2 + MAX_TOTAL_PAGES + MAX_TX, DEADLINE_MS);
+  const budget = parent.child(ACCOUNT_LOOKUPS + MAX_TOTAL_PAGES + MAX_TX, DEADLINE_MS);
   const bySig = new Map<string, SigInfo>();
   let truncated = false;
   const pageCounter = { n: 0 };
   try {
-    const addrs = [wallet];
+    const accounts: TokenAccountInfo[] = [];
     for (const programId of TOKEN_PROGRAMS) {
-      const params = [wallet, { programId }, { encoding: "base64", dataSlice: { offset: 0, length: 0 } }];
+      const params = [wallet, { programId }, { encoding: "jsonParsed" }];
       let r: TokenAccounts | null = null;
       for (const url of [RPC(), RPC_ACCOUNTS()]) {
         try {
@@ -72,10 +73,11 @@ export async function fetchIncoming(wallet: string, fromTs: number, toTs: number
           if (e instanceof BudgetError) throw e;
         }
       }
-      if (r) addrs.push(...r.value.map((a) => a.pubkey));
+      if (r) accounts.push(...parseTokenAccounts(r.value));
       else truncated = true; // token accounts unknown: only direct transfers are seen
     }
-    if (addrs.length > 1 + MAX_TOKEN_ACCOUNTS) { addrs.length = 1 + MAX_TOKEN_ACCOUNTS; truncated = true; }
+    // Wallet first, then stablecoin and larger accounts; the page cap cuts the tail.
+    const addrs = [wallet, ...orderTokenAccounts(accounts).map((a) => a.pubkey)];
     for (const a of addrs) {
       const { sigs, complete } = await signaturesOf(a, fromTs, toTs, budget, pageCounter);
       if (!complete) truncated = true;
