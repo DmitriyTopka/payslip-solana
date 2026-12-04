@@ -245,18 +245,17 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.match(nf.rows[0].reason, /no trading pool/);
   });
 
-  // Signed statement: canonical form, hash, signature, link, recheck.
+  // Signed statement: canonical form, hash, signature, link, recheck, verdict.
   const st = await import("../lib/statement.ts");
   const { recheck } = await import("../lib/recheck.ts");
   const { ed25519 } = await import("@noble/curves/ed25519.js");
   const bs58 = (await import("bs58")).default;
   const secret = ed25519.utils.randomSecretKey();
   const signer = bs58.encode(ed25519.getPublicKey(secret));
-  // A wallet whose address is the test key, receiving the same 40 USDC.
-  const vs = (() => {
-    const tx = JSON.parse(JSON.stringify(baseTx).replaceAll(W, signer).replaceAll("sigAta", "sigSigned"));
-    return { tx, wallet: signer };
-  })();
+  const signIt = async (x) => bs58.encode(ed25519.sign(new TextEncoder().encode(st.signMessage(x, await st.statementHash(x))), secret));
+  const realSig = "5".repeat(87) + "S";
+  // A wallet whose address is the test key, receiving the same 40 USDC, with a real-length signature.
+  const vs = { tx: JSON.parse(JSON.stringify(baseTx).replaceAll(W, signer).replaceAll("sigAta", realSig)), wallet: signer };
   const signedNet = mock(vs.tx, "ok");
   const sp = await run(signedNet, vs.wallet);
   const c = st.canonical(sp);
@@ -268,6 +267,7 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(st.canonicalJson(st.canonical(sp)), st.canonicalJson(c));
     assert.equal(st.canonicalJson(shuffled), st.canonicalJson(c));
     assert.equal(c.rows[0].amount, "40.000000000");
+    assert.equal(st.validateCanon(JSON.parse(JSON.stringify(c))).wallet, signer);
   });
   const edits = [
     (x) => (x.rows[0].amount = "40.000000001"),
@@ -276,6 +276,7 @@ test("request budget: child calls count against the parent, abort stops work", (
     (x) => (x.currency = "EUR"),
     (x) => (x.to = "2025-11-22"),
     (x) => (x.incomplete.scan = !x.incomplete.scan),
+    (x) => x.excluded.push({ signature: realSig, mint: fx.usdc }),
   ];
   const editedHashes = [];
   for (const e of edits) {
@@ -287,47 +288,142 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.match(hash, /^sha256:[0-9a-f]{64}$/);
     for (const h of editedHashes) assert.notEqual(h, hash);
   });
+  const sig = await signIt(c);
   const message = st.signMessage(c, hash);
-  const sig = bs58.encode(ed25519.sign(new TextEncoder().encode(message), secret));
   const tampered = JSON.parse(JSON.stringify(c));
   tampered.rows[0].amount = "140.000000000";
-  const tamperedOk = st.verifySignature(st.signMessage(tampered, await st.statementHash(tampered)), sig, signer);
+  const tamperedOk = await st.verifyStatement(tampered, sig);
   test("a test key signature is checked, and an edit breaks the check", () => {
     assert.match(message, /^Payslip v1\nWallet: .+\nPeriod: 2025-11-19 to 2025-11-21\nCurrency: UAH\nRows: 1\nMarket total: \d+\.\d\d\nNBU total: \d+\.\d\d\nStatement hash: sha256:/);
     assert.equal(st.verifySignature(message, sig, signer), true);
     assert.equal(tamperedOk, false);
     assert.equal(st.verifySignature(message, sig, "11111111111111111111111111111111"), false);
   });
+
+  // Link: round trip, size limits, damaged input.
   const enc = await st.encodeLink({ c, sig });
   const dec = await st.decodeLink("#" + enc.fragment);
   const big = JSON.parse(JSON.stringify(c));
-  big.rows = Array.from({ length: 2000 }, (_, i) => ({ ...c.rows[0], signature: `${i}`.repeat(10) + Math.random(), amount: Math.random().toFixed(9) }));
+  big.rows = Array.from({ length: 150 }, (_, i) => ({ ...c.rows[0], signature: bs58.encode(ed25519.utils.randomSecretKey()) + bs58.encode(ed25519.utils.randomSecretKey()), amount: Math.random().toFixed(9) }));
+  big.excluded = Array.from({ length: 300 }, () => ({ signature: bs58.encode(ed25519.utils.randomSecretKey()).repeat(2), mint: fx.usdc }));
   const bigEnc = await st.encodeLink({ c: big, sig });
-  test("link encoding round-trips, and a statement over 16 KB is refused", () => {
+  const deflateB64 = async (text) => {
+    const z = new Uint8Array(await new Response(new Blob([new TextEncoder().encode(text)]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer());
+    return Buffer.from(z).toString("base64url");
+  };
+  const damaged = async (f) => {
+    try {
+      await st.decodeLink(f);
+      return "decoded";
+    } catch (e) {
+      return e instanceof st.DamagedLink ? e.message : `raw ${e?.name}`;
+    }
+  };
+  const bomb = await deflateB64(" ".repeat(2 * 1024 * 1024)); // 2 MB of spaces, a few KB compressed
+  const badTs = JSON.parse(JSON.stringify(c));
+  badTs.rows[0].ts = "abc";
+  const badTs2 = JSON.parse(JSON.stringify(c));
+  badTs2.rows[0].ts = "99999999999";
+  const results = {
+    tooLong: await damaged("A".repeat(st.MAX_FRAGMENT_CHARS + 1)),
+    garbage: await damaged("%%%not-base64%%%"),
+    truncated: await damaged(enc.fragment.slice(0, Math.floor(enc.fragment.length / 2))),
+    bomb: await damaged(bomb),
+    schema: await damaged(await deflateB64(st.canonicalJson({ c: badTs, sig }))),
+    future: await damaged(await deflateB64(st.canonicalJson({ c: badTs2, sig }))),
+  };
+  test("link: round trip; over 16 KB refused; long, broken, truncated, bomb and bad-schema links give the plain 'damaged' text", () => {
     assert.ok(enc.fragment && /^[A-Za-z0-9_-]+$/.test(enc.fragment));
     assert.deepEqual(dec, { c, sig });
     assert.equal(bigEnc.fragment, null);
     assert.ok(bigEnc.bytes > st.MAX_LINK_BYTES);
-  });
-  globalThis.fetch = signedNet;
-  let fresh;
-  try {
-    fresh = await recheck({ address: c.wallet, from: c.from, to: c.to, currency: c.currency, rows: c.rows.map((r) => ({ signature: r.signature, mint: r.mint, ts: Number(r.ts) })) });
-  } finally {
-    globalThis.fetch = realFetch;
-  }
-  const same = c.rows.map((r, i) => st.compareRow(r, fresh.rows?.[i]));
-  const changed = st.compareRow(tampered.rows[0], fresh.rows?.[0]);
-  test("recheck on the mocked network matches; a changed amount makes the row a mismatch", () => {
-    assert.equal(fresh.status, "ready");
-    assert.ok(same.every((k) => k.ok), JSON.stringify(same));
-    assert.equal(st.compareTotals(c, same).ok, true);
-    assert.equal(changed.ok, false);
-    assert.ok(changed.reasons.includes("amount on chain is 40, link says 140"), changed.reasons.join("; "));
-    assert.equal(st.compareTotals(c, [changed]).ok, true); // totals come from rechecked values, which still match
+    assert.ok(bomb.length < st.MAX_FRAGMENT_CHARS); // small enough to pass the length check, stopped while inflating
+    for (const [k, v] of Object.entries(results)) assert.equal(v, st.DAMAGED, k);
   });
 
-  // Security review: shared period check, repeated rows, rows outside the signed period.
+  // Recheck on the mocked network, then the verdict.
+  const recheckOn = async (net, x) => {
+    globalThis.fetch = net;
+    try {
+      return await recheck(x);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  };
+  const fresh = await recheckOn(signedNet, c);
+  const checks = st.checkRows(c, fresh.rows);
+  const cov = st.checkCoverage(c, fresh.coverage);
+  const v = st.verdict(c, true, checks, st.compareTotals(c), cov);
+  test("recheck matches on the mocked network; the verdict is green only with signature, rows, totals and coverage", () => {
+    assert.equal(fresh.status, "ready");
+    assert.ok(checks.every((k) => k.ok), JSON.stringify(checks));
+    assert.deepEqual(fresh.coverage.incoming, [{ signature: realSig, mint: fx.usdc }]);
+    assert.equal(cov.ok, true, cov.text);
+    assert.equal(v.ok, true);
+    assert.equal(v.headline, "1 of 1 row recomputed and match");
+    assert.deepEqual(v.lines.map((l) => l.ok), [true, true, true, true]);
+    assert.equal(st.verdict(c, false, checks, st.compareTotals(c), cov).headline, "Signature does not match");
+  });
+  const offByKopek = JSON.parse(JSON.stringify(c));
+  offByKopek.totals.market = (Number(c.totals.market) + 0.01).toFixed(2);
+  const nbuFlag = JSON.parse(JSON.stringify(c));
+  nbuFlag.rows[0].nbuValue = null;
+  nbuFlag.totals.nbu = "0.00";
+  test("totals must equal the sum of the rows to the kopek, and incomplete flags are rebuilt from the rows", () => {
+    assert.equal(st.compareTotals(c).ok, true);
+    assert.equal(st.compareTotals(offByKopek).ok, false);
+    assert.equal(st.verdict(offByKopek, true, checks, st.compareTotals(offByKopek), cov).headline, "Totals do not add up from the rows");
+    assert.match(st.compareTotals(nbuFlag).reasons.join(";"), /nbu total is marked complete/);
+  });
+  const edited = st.editAmount(c, 0, 100);
+  const eChecks = st.checkRows(edited, fresh.rows);
+  const eSigned = await st.verifyStatement(edited, sig);
+  const eV = st.verdict(edited, eSigned, eChecks, st.compareTotals(edited), st.checkCoverage(edited, fresh.coverage));
+  test("'Try editing': the row, the totals and the signature all fail; the row value is recomputed", () => {
+    assert.equal(edited.rows[0].amount, "140.000000000");
+    assert.equal(edited.rows[0].fiatValue, (140 * Number(c.rows[0].usdPrice) * Number(c.rows[0].fiatRate)).toFixed(2));
+    assert.equal(edited.totals.market, c.totals.market);
+    assert.equal(eChecks[0].ok, false);
+    assert.ok(eChecks[0].reasons.includes("amount on chain is 40, link says 140"), eChecks[0].reasons.join("; "));
+    assert.equal(eSigned, false);
+    assert.equal(eV.ok, false);
+    assert.equal(eV.headline, "Signature does not match");
+    assert.deepEqual(eV.lines.slice(0, 3).map((l) => l.ok), [false, false, false]);
+  });
+
+  // Statement-level honesty: exclusion rules, coverage tied to rows.
+  const bonk = "Bonk".padEnd(44, "z");
+  const spamNet = async (url, init) => {
+    const u = String(url);
+    if (u.includes(bonk) && u.includes("/info")) return json({ data: { attributes: { symbol: "BONKZ", name: "Spam", coingecko_coin_id: null, gt_score: 5 } } });
+    if (u.includes(bonk) && u.includes("/pools")) return json({ data: [] });
+    return signedNet(url, init);
+  };
+  const spam = JSON.parse(JSON.stringify(c));
+  spam.rows[0].mint = bonk;
+  const spamFresh = await recheckOn(spamNet, spam);
+  const spamCheck = st.checkRows(spam, spamFresh.rows)[0];
+  const pair = { signature: realSig, mint: fx.usdc };
+  const other = { signature: "4".repeat(88), mint: fx.usdc };
+  test("a row the statement's own rules would exclude fails as 'token would be excluded'", () => {
+    assert.equal(spamCheck.ok, false);
+    assert.ok(spamCheck.reasons.includes("token would be excluded: Unlisted token with no trading pool"), spamCheck.reasons.join("; "));
+  });
+  test("coverage is tied to the rows: a missing incoming payment or a different count fails, whatever the link claims", () => {
+    assert.equal(st.checkCoverage(c, { onChain: 1, capped: false, incoming: [pair] }).ok, true);
+    const miss = st.checkCoverage(c, { onChain: 2, capped: false, incoming: [pair, other] });
+    assert.equal(miss.ok, false);
+    assert.equal(miss.missing.length, 1);
+    assert.match(miss.text, /^1 incoming payment in this period is not in the statement: 44444444\.\.\. \(USDC\)/);
+    assert.equal(st.checkCoverage(c, { onChain: 0, capped: false, incoming: [pair] }).ok, false); // fewer on chain than claimed
+    const withExcluded = JSON.parse(JSON.stringify(c));
+    withExcluded.excluded = [other];
+    withExcluded.coverage.count = "2";
+    assert.equal(st.checkCoverage(withExcluded, { onChain: 2, capped: false, incoming: [pair, other] }).ok, true);
+    assert.equal(st.checkCoverage(c, { onChain: 1, capped: true, incoming: [pair] }).ok, false);
+  });
+
+  // Recheck API: signature first, period checks, repeats, a row outside the period.
   const { periodError } = await import("../lib/guard.ts");
   test("period check is shared: bad dates, a future end and periods over 366 days are refused", () => {
     assert.equal(periodError("2025-11-19", "2025-11-21", "2026-12-04"), null);
@@ -338,32 +434,49 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.match(periodError("2025-11-22", "2025-11-21", "2026-12-04"), /after the end/);
   });
   const { POST } = await import("../app/api/recheck/route.ts");
-  const post = (body) => POST(new Request("http://x/api/recheck", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
-  const goodSig = "5".repeat(88);
-  const rowA = { signature: goodSig, mint: fx.usdc, ts: T };
-  const base = { address: c.wallet, currency: "UAH", rows: [rowA] };
-  const rFuture = await post({ ...base, from: "2025-11-19", to: "2999-01-01" });
-  const rLong = await post({ ...base, from: "2023-01-01", to: "2025-11-21" });
-  const rNaN = await post({ ...base, from: "2025-13-01", to: "2025-11-21" });
-  const rDup = await post({ ...base, from: "2025-11-19", to: "2025-11-21", rows: [rowA, { ...rowA }] });
-  test("recheck API refuses bad periods and repeated rows with 400", () => {
-    for (const r of [rFuture, rLong, rNaN, rDup]) assert.equal(r.status, 400);
-  });
+  let calls = 0;
+  const counting = async (url, init) => {
+    calls++;
+    return signedNet(url, init);
+  };
+  const post = async (body) => {
+    globalThis.fetch = counting;
+    try {
+      const r = await POST(new Request("http://x/api/recheck", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
+      return { status: r.status, body: await r.json() };
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  };
+  const withPeriod = async (from, to) => {
+    const x = JSON.parse(JSON.stringify(c));
+    x.from = from;
+    x.to = to;
+    return { c: x, sig: await signIt(x) };
+  };
+  calls = 0;
+  const rForged = await post({ c: tampered, sig });
+  const callsAfterForged = calls;
+  const rFuture = await post(await withPeriod("2025-11-19", "2999-01-01"));
+  const rLong = await post(await withPeriod("2023-01-01", "2025-11-21"));
   const dupC = JSON.parse(JSON.stringify(c));
   dupC.rows = [c.rows[0], { ...c.rows[0] }];
-  dupC.totals.market = (Number(c.totals.market) * 2).toFixed(2);
-  const dupChecks = st.checkRows(dupC, [fresh.rows[0], fresh.rows[0]]);
-  const outside = JSON.parse(JSON.stringify(c));
-  outside.to = "2025-11-19"; // the payment at T (20.11) is now after the signed period
-  const outChecks = st.checkRows(outside, fresh.rows);
-  test("a repeated row fails as 'row repeats'; a transaction outside the signed period fails", () => {
-    assert.equal(dupChecks[0].ok, true);
-    assert.equal(dupChecks[1].ok, false);
-    assert.equal(dupChecks[1].reasons[0], "row repeats");
+  const rDup = await post({ c: dupC, sig: await signIt(dupC) });
+  const outside = await withPeriod("2025-11-21", "2025-11-22"); // the payment (20.11) is before this period
+  const rOut = await post(outside);
+  const outChecks = rOut.status === 200 ? st.checkRows(outside.c, rOut.body.rows) : [];
+  test("recheck API: a forged signature is refused before any external call; bad periods and repeats give 400", () => {
+    assert.equal(rForged.status, 403);
+    assert.equal(callsAfterForged, 0);
+    for (const r of [rFuture, rLong, rDup]) assert.equal(r.status, 400);
+    assert.match(rDup.body.error, /row repeats/i);
+  });
+  test("a row outside the signed period is one red row, not a refused recheck", () => {
+    assert.equal(rOut.status, 200);
     assert.equal(outChecks[0].ok, false);
     assert.equal(outChecks[0].reasons[0], "outside the signed period");
-    assert.ok(st.checkRows(c, fresh.rows).every((k) => k.ok));
   });
+
 }
 
 // Review findings: background jobs, worker cancellation, shared in-flight calls.
