@@ -186,7 +186,7 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
   // page budget is taken before each fetch: one page per address in parallel, then the rest one
   // address at a time in address order, so no more than REWIND_TOTAL pages are ever fetched and
   // the result never depends on who answers first. Pages spent on an address that does not get
-  // through count in pagesUsed, and that address is not listed: its part of the period is unknown.
+  // through come from that budget alone, and that address is not listed: its part of the period is unknown.
   const cursors = new Map<string, string | undefined>();
   const blocked = new Set<string>();
   if (toTs < Date.now() / 1000 - 300) {
@@ -222,8 +222,7 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
       }
       if (st.reached) cursors.set(a, st.before);
       else {
-        pagesUsed += st.pages;
-        blocked.add(a);
+        blocked.add(a); // its pages came from the skip budget, not from MAX_TOTAL_PAGES
         unreached++;
       }
     }
@@ -242,9 +241,12 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
   while (i < addrs.length) {
     const left = MAX_TOTAL_PAGES - pagesUsed;
     if (left <= 0) {
-      truncated = true; // addresses left unread
-      capped = true;
-      bound(null);
+      // Token accounts left unread. Blocked ones already have their own cause.
+      if (addrs.slice(i).some((a) => !blocked.has(a))) {
+        truncated = true;
+        capped = true;
+        bound(null);
+      }
       break;
     }
     const batch = addrs.slice(i, i + Math.min(LIST_PARALLEL, left));
@@ -273,7 +275,7 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
       if (atMax) txCap = true;
       if (!complete) {
         truncated = true;
-        if (allowed < MAX_PAGES && used >= allowed) capped = true;
+        if (allowed < MAX_PAGES && used >= allowed && batch[j] !== wallet) capped = true;
         else if (!sourceEnd) pageCap = true;
         // Only a source that keeps part of history, answering an empty page, means history is missing.
         if (sourceEnd && oldestSeen != null && oldestSeen > fromTs) historyFrom = Math.max(historyFrom ?? 0, oldestSeen);

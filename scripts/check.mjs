@@ -222,6 +222,7 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(hugeSp.rows.length, 1);
     assert.equal(hugeSp.scan.truncated, true);
     assert.ok(hugeSp.scan.reasons.includes("Too many token accounts to list: only payments straight to the wallet are included"), hugeSp.scan.reasons.join("; "));
+    assert.ok(!hugeSp.scan.reasons.includes("Too many token accounts to read in one statement"), hugeSp.scan.reasons.join("; ")); // none were read
     assert.ok(bigChunks < 2 * 40, `read ${bigChunks} MB, the cap is 32 MB per answer`); // cut off at the cap, two programs
   });
   const v400 = variant("400", "Mint400");
@@ -1323,7 +1324,8 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(far.snap.sigs.length, 0);
     assert.equal(far.snap.truncated, true);
     assert.equal(far.snap.listedFrom, null);
-    assert.equal(far.snap.unreached, true); // the header says the period was not reached, not "no transactions"
+    assert.equal(far.snap.unreached, true);
+    assert.deepEqual(far.snap.reasons.filter((r) => /token accounts/.test(r)), []); // only the real cause // the header says the period was not reached, not "no transactions"
     assert.ok(far.snap.reasons.some((r) => /More than 50,000 newer transactions on one address: this period could not be reached/.test(r)), far.snap.reasons.join("; "));
     assert.equal(far.calls.length, incoming.REWIND_TOTAL);
   });
@@ -1388,10 +1390,13 @@ test("request budget: child calls count against the parent, abort stops work", (
     globalThis.fetch = fetchFar;
   }
   test("six addresses far behind: the skip budget is spent before fetching, 50 pages in all", () => {
-    assert.equal(sharedCalls.filter(([x]) => x !== "far6").length, incoming.REWIND_TOTAL);
+    // far5 and far6 are past the first 5 accounts: listed from the newest, not skipped.
+    assert.equal(sharedCalls.filter(([x]) => x !== "far5" && x !== "far6").length, incoming.REWIND_TOTAL);
     assert.equal(sharedCalls.filter(([x]) => x.startsWith("SharedFar")).length, incoming.REWIND_TOTAL - 5); // one page went to each account first
     assert.equal(allFarSnap.truncated, true);
     assert.ok(allFarSnap.reasons.some((r) => /newer transactions on 6 addresses/.test(r)), allFarSnap.reasons.join("; "));
+    // Skip pages have their own budget: they do not use up the 40 listing pages, so the causes agree.
+    assert.ok(!allFarSnap.reasons.includes("Too many token accounts to read in one statement"), allFarSnap.reasons.join("; "));
   });
 }
 
