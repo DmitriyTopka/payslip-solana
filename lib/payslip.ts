@@ -10,7 +10,7 @@ import { fetchIncoming } from "./incoming";
 import { poolHistory, priceFromSeries, priceUsdAt, stableSeries, tokenMeta, type Series, type TokenInfo } from "./price";
 import { realisableUsd } from "./realisable";
 import { EMPTY_POOL_USD, exclusionReason, noPoolReason, rowWarnings, type PoolHistory } from "./spam";
-import { STABLES, isStable } from "./stables";
+import { SERIES_COINS, isSeriesPriced } from "./stables";
 import type { Computing, Currency, FxRate, IncomingTransfer, Payslip, PayslipRow, PriceSource } from "./types";
 
 export const MAX_PRICED_ROWS = 60; // non-stablecoin rows priced per statement
@@ -99,9 +99,9 @@ export async function buildPayslip(address: string, from: string, to: string, cu
     endpoints.add("/onchain/networks/solana/tokens/{mint}/info");
     endpoints.add("/onchain/networks/solana/tokens/{mint}/pools");
 
-    // 3. Stablecoins: one price series per coin for the whole period.
+    // 3. USDC, USDT and SOL: one CoinGecko price series per coin for the whole period.
     const series = new Map<string, Series>();
-    for (const [mint, coinId] of Object.entries(STABLES)) {
+    for (const [mint, coinId] of Object.entries(SERIES_COINS)) {
       if (!transfers.some((t) => t.mint === mint)) continue;
       try {
         const s = await stableSeries(coinId, fromTs, toTs, budget);
@@ -129,10 +129,10 @@ export async function buildPayslip(address: string, from: string, to: string, cu
         rows[i] = { ...rows[i], status: "excluded", reason: early };
         return;
       }
-      if (isStable(t.mint)) return;
+      if (isSeriesPriced(t.mint)) return;
       if (toPrice.length >= MAX_PRICED_ROWS) {
         rowLimitHit = true;
-        rows[i] = { ...rows[i], reason: `Only the first ${MAX_PRICED_ROWS} payments in tokens other than USDC and USDT are priced in one statement. Narrow the period.` };
+        rows[i] = { ...rows[i], reason: `Only the first ${MAX_PRICED_ROWS} payments in tokens other than USDC, USDT and SOL are priced in one statement. Narrow the period.` };
         return;
       }
       toPrice.push(i);
@@ -152,7 +152,7 @@ export async function buildPayslip(address: string, from: string, to: string, cu
     transfers.forEach((t, i) => {
       const s = series.get(t.mint);
       if (s && rows[i].status === "not_priced" && !rows[i].reason) prices.set(i, priceFromSeries(s, t.time));
-      else if (isStable(t.mint) && !s && !rows[i].reason) prices.set(i, "unavailable");
+      else if (isSeriesPriced(t.mint) && !s && !rows[i].reason) prices.set(i, "unavailable");
     });
     priced = prices.size;
 
