@@ -164,7 +164,8 @@ export async function fetchIncoming(wallet: string, fromTs: number, toTs: number
       }
     }
   };
-  await Promise.all([worker(), worker(), worker(), worker()]);
+  // mainnet-beta answers old getTransaction in ~4 s each, so 8 in flight (its limit is 40 connections).
+  await Promise.all(Array.from({ length: 8 }, worker));
   if (unreadable) {
     truncated = true;
     reasons.push(`${unreadable} ${unreadable === 1 ? "transaction" : "transactions"} could not be read from the RPC`);
