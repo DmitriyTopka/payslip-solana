@@ -1,0 +1,70 @@
+// Limits shared by the statement and the recheck API: requests per IP and minute, statements
+// per IP, and statements built at once across all clients. In memory, per server instance.
+import { BudgetError } from "./budget";
+import { HttpError } from "./http";
+import { jobId, jobIds, MAX_PER_CLIENT, statementsOf } from "./jobs";
+
+export const ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+export const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+// Simple in-memory limit per client IP and minute.
+const RATE_LIMIT = 30; // "computing" answers are retried by the page, so allow a few more
+const WINDOW_MS = 60_000;
+const hits = new Map<string, number[]>();
+export function allow(ip: string) {
+  const now = Date.now();
+  const list = (hits.get(ip) ?? []).filter((t) => now - t < WINDOW_MS);
+  if (list.length >= RATE_LIMIT) {
+    hits.set(ip, list);
+    return false;
+  }
+  list.push(now);
+  hits.set(ip, list);
+  if (hits.size > 5000) for (const [k, v] of hits) if (!v.some((t) => now - t < WINDOW_MS)) hits.delete(k);
+  return true;
+}
+// Platform-set headers only; the left X-Forwarded-For entry is client-controlled.
+export function clientIp(req: Request): string | null {
+  const ip = req.headers.get("x-vercel-forwarded-for")?.split(",")[0].trim() || req.headers.get("x-real-ip")?.trim();
+  if (ip) return ip;
+  return process.env.NODE_ENV !== "production" ? "local" : null;
+}
+
+// Global cap on statements built at the same time: at most 3, counting both requests in
+// progress and background transaction readers (lib/jobs) that outlive a request.
+// A statement is a client IP plus address, period and currency. People behind one NAT share
+// an IP, so one IP may build up to MAX_PER_CLIENT different statements at once.
+const MAX_CONCURRENT = 3;
+const runningByIp = new Map<string, Set<string>>(); // statements with a request in progress, per IP
+
+export function bad(message: string, status = 400) {
+  return Response.json({ error: message }, { status });
+}
+
+// Our code logs only the error kind, status and source label: never the address, query, headers or API key.
+// The Next.js dev server (next dev) prints every request URL, address included; next start does not.
+export function safeLog(e: unknown) {
+  if (e instanceof HttpError) console.error(`request failed: HTTP ${e.status} ${e.where}`);
+  else if (e instanceof BudgetError) console.error(`request stopped: ${e.kind}`);
+  else console.error(`request failed: ${(e as Error)?.name ?? "Error"}`);
+}
+
+// Admits one request for `statement` (a key from lib/jobs statementKey, or a recheck key).
+// Returns an error Response, or a release function to call when the request ends.
+export function admit(ip: string, statement: string, rateMessage: string): Response | (() => void) {
+  if (!allow(ip)) return bad(rateMessage, 429);
+  const mineRunning = runningByIp.get(ip) ?? new Set<string>();
+  if (mineRunning.has(statement)) return bad("This statement is still being built. Wait for it to finish.", 429);
+  const mine = new Set([...mineRunning, ...statementsOf(ip)]);
+  if (!mine.has(statement) && mine.size >= MAX_PER_CLIENT) return bad("Another statement from your network is being built, retry shortly.", 429);
+  const busy = new Set(jobIds());
+  for (const [who, set] of runningByIp) for (const st of set) busy.add(jobId(who, st));
+  if (!busy.has(jobId(ip, statement)) && busy.size >= MAX_CONCURRENT) return bad("The service is busy building other statements. Try again in a minute.", 429);
+  runningByIp.set(ip, mineRunning.add(statement));
+  return () => {
+    mineRunning.delete(statement);
+    if (!mineRunning.size && runningByIp.get(ip) === mineRunning) runningByIp.delete(ip);
+  };
+}
+
+export const aborted = (e: unknown) => e instanceof BudgetError && e.kind === "aborted";
