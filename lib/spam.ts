@@ -13,7 +13,8 @@ export type PoolHistory = { volume24hUsd: number; activeHours: number; lastTrade
 
 // candles: [ts, open, high, low, close, volume] as returned by ohlcv/hour.
 export function historyFromCandles(candles: number[][], paymentTs: number): PoolHistory {
-  const inDay = candles.filter((c) => c[0] <= paymentTs && c[0] > paymentTs - 86400);
+  // Only hourly candles that closed before the payment, within the 24 h before it.
+  const inDay = candles.filter((c) => c[0] + 3600 <= paymentTs && c[0] >= paymentTs - 86400);
   const traded = inDay.filter((c) => (Number(c[5]) || 0) > 0).map((c) => c[0]);
   // Volume counts only when trading was spread over at least 3 hours.
   const volume24hUsd = traded.length >= MIN_ACTIVE_HOURS ? inDay.reduce((s, c) => s + (Number(c[5]) || 0), 0) : 0;
