@@ -1,48 +1,45 @@
 // Builds one payslip: incoming payments -> USD price with source -> fiat (market, NBU) -> realisable.
 import { Budget, BudgetError } from "./budget";
+import { hasKey } from "./coingecko";
 import { dateOf, kyivDateOf, marketRate, nbuRate } from "./fiat";
 import { fetchIncoming } from "./incoming";
 import { poolHistory, priceUsdAt, tokenMeta, type TokenInfo } from "./price";
-import { countedUsd, realisableUsd } from "./realisable";
-import { EMPTY_POOL_USD, exclusionReason, noPoolReason, rowWarnings } from "./spam";
-import type { Currency, FxRate, Payslip, PayslipRow, TokenMeta } from "./types";
+import { realisableUsd } from "./realisable";
+import { EMPTY_POOL_USD, exclusionReason, noPoolReason, rowWarnings, type PoolHistory } from "./spam";
+import type { Currency, FxRate, Payslip, PayslipRow } from "./types";
 
 export const MAX_PRICED_ROWS = 60;
-export const MAX_CALLS = 450; // all external calls in one request (RPC + CoinGecko + NBU), retries included
+// All external calls in one request (RPC + CoinGecko + NBU), retries included.
+export const maxCalls = () => (hasKey() ? 1500 : 450);
 export const REQUEST_DEADLINE_MS = 25_000; // whole request; a rerun continues from cache
+export const SOURCE_UNAVAILABLE = "Price source unavailable, retry in a minute";
 
-// Per-request memo. Budget errors are not cached and propagate.
-function memo<T>(fn: (k: string) => Promise<T>, fallback: (k: string) => T) {
+// Per-request memo. Errors are remembered for this request, budget errors are not.
+function memo<T>(fn: (k: string) => Promise<T>) {
   const m = new Map<string, Promise<T>>();
   return (k: string) => {
     if (!m.has(k)) {
-      const p = fn(k).catch((e) => {
-        if (e instanceof BudgetError) {
-          m.delete(k);
-          throw e;
-        }
-        return fallback(k);
-      });
+      const p = fn(k);
+      p.catch((e) => { if (e instanceof BudgetError) m.delete(k); });
       m.set(k, p);
     }
     return m.get(k)!;
   };
 }
 
-const unknownMeta = (mint: string): TokenMeta => ({ mint, symbol: mint.slice(0, 4) + "...", name: "Unknown token", coinId: null, gtScore: null, maxReserveUsd: 0 });
-
 export async function buildPayslip(address: string, from: string, to: string, currency: Currency, signal?: AbortSignal): Promise<Payslip> {
-  const budget = new Budget(MAX_CALLS, REQUEST_DEADLINE_MS, signal);
+  const budget = new Budget(maxCalls(), REQUEST_DEADLINE_MS, signal);
   const fromTs = Date.parse(from + "T00:00:00Z") / 1000;
   const toTs = Date.parse(to + "T23:59:59Z") / 1000;
   const scan = await fetchIncoming(address, fromTs, toTs, budget);
   let truncated = scan.truncated;
 
-  const meta = memo<TokenInfo | null>((m) => tokenMeta(m, budget), () => null);
-  const fx = memo<FxRate | null>((d) => marketRate(currency, d, budget), () => null);
-  const nbu = memo<FxRate | null>((d) => nbuRate(d, budget), () => null);
+  const meta = memo<TokenInfo>((m) => tokenMeta(m, budget));
+  const fx = memo<FxRate | null>((d) => marketRate(currency, d, budget));
+  const nbu = memo<FxRate | null>((d) => nbuRate(d, budget));
   const endpoints = new Set<string>();
   const rows: PayslipRow[] = [];
+  const unlisted = new Set<string>();
   let priced = 0;
   let rowLimitHit = false;
   let stopped: string | null = null;
@@ -51,19 +48,20 @@ export async function buildPayslip(address: string, from: string, to: string, cu
     const row: PayslipRow = {
       signature: t.signature, time: t.time, mint: t.mint, symbol: t.mint.slice(0, 4) + "...", amount: t.amount,
       sender: t.sender, senderLabel: "unknown sender", invoice: null,
-      price: { status: "not_priced" }, valueUsd: null, valueFiatMarket: null, valueFiatNbu: null, countedFiatMarket: null, countedFiatNbu: null,
-      realisableFiat: null, realisableNote: null, note: null, fxMarket: null, fxNbu: null, status: "not_priced", reason: null,
+      price: { status: "not_priced" }, valueUsd: null, valueFiatMarket: null, valueFiatNbu: null,
+      realisableFiat: null, realisableNote: null, note: null, listed: true, fxMarket: null, fxNbu: null, status: "not_priced", reason: null,
     };
     if (stopped) {
       rows.push({ ...row, reason: stopped });
       continue;
     }
     try {
-      const info = (await meta(t.mint)) ?? { meta: unknownMeta(t.mint), pools: [] };
+      // tokenMeta returns empty data only on a real 404 (token unknown); other failures throw.
+      const info = await meta(t.mint);
       row.symbol = info.meta.symbol;
+      row.listed = Boolean(info.meta.coinId);
       endpoints.add("/onchain/networks/solana/tokens/{mint}/info");
       endpoints.add("/onchain/networks/solana/tokens/{mint}/pools");
-      // A token with no listing and no pool at all is spam; everything else is judged after the price.
       const early = noPoolReason(info.meta.coinId, info.pools.length);
       if (early) {
         rows.push({ ...row, status: "excluded", reason: early });
@@ -85,7 +83,14 @@ export async function buildPayslip(address: string, from: string, to: string, cu
       const day = dateOf(t.time);
       const [m, n] = await Promise.all([fx(day), currency === "UAH" ? nbu(kyivDateOf(t.time)) : Promise.resolve(null)]);
       const usd = t.amount * price.usd;
-      const real = realisableUsd(t.amount, price);
+      const notes = rowWarnings(info.meta.gtScore);
+      let history: PoolHistory | null = null;
+      if (!row.listed) {
+        history = await poolHistory(info, t.time, budget, price.pool);
+        endpoints.add("/onchain/networks/solana/pools/{pool}/ohlcv/hour");
+        if (price.route === "pool" && (price.reserveUsdNow ?? 0) < EMPTY_POOL_USD) notes.push("Pool is empty today, price from its history");
+      }
+      const real = realisableUsd(t.amount, price, { listed: row.listed, volume24hUsd: history ? history.volume24hUsd : null });
       row.valueUsd = usd;
       row.fxMarket = m;
       row.fxNbu = n;
@@ -94,44 +99,43 @@ export async function buildPayslip(address: string, from: string, to: string, cu
       row.valueFiatNbu = n ? usd * n.rate : null;
       row.realisableFiat = m && real.usd != null ? real.usd * m.rate : null;
       row.realisableNote = real.note;
-      let history = null;
-      const notes = rowWarnings(info.meta.gtScore);
-      const counted = countedUsd(t.amount, price, Boolean(info.meta.coinId));
-      if (counted?.capped) notes.push("Unlisted token: counted at what the pool could actually pay");
-      row.countedFiatMarket = m && counted ? counted.usd * m.rate : null;
-      row.countedFiatNbu = n && counted ? counted.usd * n.rate : null;
-      if (!info.meta.coinId) {
-        history = await poolHistory(info, t.time, budget);
-        endpoints.add("/onchain/networks/solana/pools/{pool}/ohlcv/hour");
-        if (price.route === "pool" && (price.reserveUsdNow ?? 0) < EMPTY_POOL_USD) notes.push("Pool is empty now, price from its history");
-      }
       row.note = notes.length ? notes.join(". ") : null;
-      const dust = exclusionReason({ coinId: info.meta.coinId, valueUsd: usd, history });
-      if (dust) rows.push({ ...row, status: "excluded", reason: dust });
+      const why = exclusionReason({ coinId: info.meta.coinId, valueUsd: usd, history });
+      if (why) rows.push({ ...row, status: "excluded", reason: why });
       else if (!m) rows.push({ ...row, status: "not_priced", reason: `No ${currency} market rate for ${day}` });
-      else rows.push({ ...row, status: "ok" });
+      else {
+        if (!row.listed) unlisted.add(t.mint);
+        rows.push({ ...row, status: "ok" });
+      }
     } catch (e) {
-      if (!(e instanceof BudgetError)) throw e;
-      if (e.kind === "aborted") throw e;
-      truncated = true;
-      stopped = "Statement hit its size limit before this payment was priced. Narrow the period.";
-      rows.push({ ...row, reason: stopped });
+      if (e instanceof BudgetError) {
+        if (e.kind === "aborted") throw e;
+        truncated = true;
+        stopped = "Statement hit its size limit before this payment was priced. Narrow the period.";
+        rows.push({ ...row, reason: stopped });
+      } else {
+        // 429 after retries, 5xx, other 4xx: say so, never exclude or guess.
+        rows.push({ ...row, status: "not_priced", reason: SOURCE_UNAVAILABLE });
+      }
     }
   }
 
   const ok = rows.filter((r) => r.status === "ok");
+  const notPriced = rows.filter((r) => r.status === "not_priced").length;
   const sum = (f: (r: PayslipRow) => number | null) => ok.reduce((s, r) => s + (f(r) ?? 0), 0);
   return {
     address, from, to, currency,
     generatedAt: new Date().toISOString(),
     rows,
     totals: {
-      market: sum((r) => r.countedFiatMarket),
-      nbu: currency === "UAH" ? sum((r) => r.countedFiatNbu) : null,
-      nbuIncomplete: currency === "UAH" && ok.some((r) => r.countedFiatNbu == null),
+      market: sum((r) => r.valueFiatMarket),
+      marketIncomplete: notPriced > 0,
+      unlistedCount: unlisted.size,
+      nbu: currency === "UAH" ? sum((r) => r.valueFiatNbu) : null,
+      nbuIncomplete: currency === "UAH" && (notPriced > 0 || ok.some((r) => r.valueFiatNbu == null)),
       realisable: sum((r) => r.realisableFiat),
-      realisableIncomplete: ok.some((r) => r.realisableFiat == null),
-      counts: { ok: ok.length, not_priced: rows.filter((r) => r.status === "not_priced").length, excluded: rows.filter((r) => r.status === "excluded").length },
+      realisableIncomplete: notPriced > 0 || ok.some((r) => r.realisableFiat == null),
+      counts: { ok: ok.length, not_priced: notPriced, excluded: rows.filter((r) => r.status === "excluded").length },
     },
     scan: { signaturesScanned: scan.signaturesScanned, truncated, rowLimitHit },
     attribution: { text: "Data by Coingecko API", url: "https://www.coingecko.com/en/api", endpoints: [...endpoints] },

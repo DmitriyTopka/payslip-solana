@@ -50,11 +50,10 @@ export type PayslipRow = {
   valueUsd: number | null;
   valueFiatMarket: number | null;
   valueFiatNbu: number | null; // UAH only
-  countedFiatMarket: number | null; // what goes into totals (capped for unlisted tokens)
-  countedFiatNbu: number | null;
   realisableFiat: number | null;
   realisableNote: string | null;
-  note: string | null; // e.g. "Pool is empty now, price from its history"
+  note: string | null; // e.g. "Pool is empty today, price from its history"
+  listed: boolean; // has a CoinGecko coin id
   fxMarket: FxRate | null;
   fxNbu: FxRate | null;
   status: RowStatus;
@@ -78,6 +77,8 @@ export type Payslip = {
   rows: PayslipRow[];
   totals: {
     market: number;
+    marketIncomplete: boolean; // some payments are not priced
+    unlistedCount: number; // unlisted tokens included at market price
     nbu: number | null;
     nbuIncomplete: boolean; // some rows had no NBU rate, total is not the full sum
     realisable: number;

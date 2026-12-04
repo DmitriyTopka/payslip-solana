@@ -82,21 +82,17 @@ function Row({ r, currency }: { r: PayslipRow; currency: Currency }) {
       </td>
       <td className="py-3 pr-4 text-right font-medium tabular-nums text-slate-900">
         {money(r.valueFiatMarket, currency)}
-        {r.countedFiatMarket != null && r.valueFiatMarket != null && r.countedFiatMarket < r.valueFiatMarket - 0.005 && (
-          <div className="text-[11px] font-normal text-slate-500">counted in total: {money(r.countedFiatMarket, currency)}</div>
-        )}
       </td>
       {currency === "UAH" && <td className="py-3 pr-4 text-right tabular-nums text-slate-700">{money(r.valueFiatNbu, currency)}</td>}
       <td className="py-3 text-right tabular-nums text-slate-700">
         {money(r.realisableFiat, currency)}
-        {r.price.route === "pool" && r.realisableFiat != null && <div className="text-[11px] text-slate-400">at today&apos;s pool depth</div>}
-        {r.status === "ok" && r.realisableFiat == null && <div className="text-[11px] text-slate-400">{r.realisableNote ?? "unknown"}</div>}
+        {r.status === "ok" && !r.listed && r.realisableNote && <div className="text-[11px] text-slate-400" title={r.realisableNote}>{r.realisableFiat == null ? r.realisableNote : "by pool volume that day"}</div>}
       </td>
     </tr>
   );
 }
 
-const HELP = {"realisable": "Realisable: roughly what you would get if you sold this amount into its trading pool today. Thin pools pay less than the market price.", "nbu": "NBU rate: the official US dollar rate of the National Bank of Ukraine for the payment day (Kyiv date).", "pool": "Pool: a place on a Solana exchange where this token trades. Small tokens are priced from the last trade in their main pool.", "excluded": "Excluded: tiny amounts under one cent and tokens that look like spam (not listed on CoinGecko and barely traded). They are not counted in totals.", "market": "Market value: the token price near the payment time, converted with the CoinGecko market rate of the US dollar for that day."} as const;
+const HELP = {"realisable": "Realisable: roughly what you could have sold this for. Tokens listed on CoinGecko count at market value. Other tokens count at no more than 2% of what their pool traded in the day before the payment.", "nbu": "NBU rate: the official US dollar rate of the National Bank of Ukraine for the payment day (Kyiv date).", "pool": "Pool: a place on a Solana exchange where this token trades. Small tokens are priced from the last trade in their main pool.", "excluded": "Excluded: tiny amounts under one cent and tokens that look like spam (not listed on CoinGecko and barely traded). They are not counted in totals.", "market": "Market value: the token price near the payment time, converted with the CoinGecko market rate of the US dollar for that day."} as const;
 
 // Small "?" with a plain-language tooltip.
 function Help({ k }: { k: keyof typeof HELP }) {
@@ -200,13 +196,17 @@ export default function Statement({ demoWallet }: { demoWallet?: string | null }
           </div>
 
           <div className="mb-6 grid gap-3 sm:grid-cols-3">
-            <Total label="Total at market rate" help="market" value={money(data.totals.market, cur)} hint={`${data.totals.counts.ok} payments, CoinGecko USD to ${cur}`} />
+            <Total label="Total at market rate" help="market" value={money(data.totals.market, cur)} hint={[
+                `${data.totals.counts.ok} payments, CoinGecko USD to ${cur}.`,
+                data.totals.marketIncomplete ? `Incomplete: ${data.totals.counts.not_priced} payments could not be priced.` : "",
+                data.totals.unlistedCount ? `Includes ${data.totals.unlistedCount} unlisted ${data.totals.unlistedCount === 1 ? "token" : "tokens"} at market price, see realisable.` : "",
+              ].filter(Boolean).join(" ")} />
             {data.totals.nbu != null ? (
-              <Total label="Total at NBU rate" help="nbu" value={money(data.totals.nbu, cur)} hint={data.totals.nbuIncomplete ? "Incomplete: the NBU rate was missing for some days, those payments are not in this total" : "Official rate of the National Bank of Ukraine on each day"} />
+              <Total label="Total at NBU rate" help="nbu" value={money(data.totals.nbu, cur)} hint={data.totals.nbuIncomplete ? "Incomplete: some payments have no price or no NBU rate for their day" : "Official rate of the National Bank of Ukraine on each day"} />
             ) : (
               <Total label="Official rate" value="-" hint={`Central bank rates are shown for UAH only. ${cur} uses the CoinGecko market rate.`} />
             )}
-            <Total label="Realisable" help="realisable" value={money(data.totals.realisable, cur)} hint={data.totals.realisableIncomplete ? "Incomplete: some pools are empty now, those payments are not in this total" : "What you could get by selling, given pool liquidity"} />
+            <Total label="Realisable" help="realisable" value={money(data.totals.realisable, cur)} hint={data.totals.realisableIncomplete ? "Incomplete: some payments have no price or no trading history" : "What you could get by selling, given how much the pool traded"} />
           </div>
 
           {main.length === 0 ? (

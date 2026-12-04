@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { incomingFromTx, SOL_MINT } from "../lib/incomeRule.ts";
 import { exclusionReason, historyFromCandles, noPoolReason, rowWarnings } from "../lib/spam.ts";
-import { constantProductOutUsd, countedUsd, realisableUsd } from "../lib/realisable.ts";
+import { realisableUsd } from "../lib/realisable.ts";
+import { orderTokenAccounts } from "../lib/accounts.ts";
 import { Budget, BudgetError } from "../lib/budget.ts";
 
 const fx = JSON.parse(readFileSync(new URL("./fixtures/transactions.json", import.meta.url), "utf8"));
@@ -72,10 +73,10 @@ test("unlisted token from a pool that is dead now is kept when it traded before 
   const h = historyFromCandles(hourly([400, 300, 500]), T);
   assert.equal(h.volume24hUsd, 1200);
   assert.equal(exclusionReason({ coinId: null, valueUsd: 812, history: h }), null);
-  // empty pool now: price stays, realisable is unknown, not zero
-  const r = realisableUsd(100, { status: "ok", route: "pool", usd: 8.12, reserveUsdNow: 52.9 });
-  assert.equal(r.usd, null);
-  assert.match(r.note, /empty/);
+  // pool empty today: realisable comes from that day's volume, not today's reserve
+  const r = realisableUsd(100, { status: "ok", route: "pool", usd: 8.12, reserveUsdNow: 52.9 }, { listed: false, volume24hUsd: h.volume24hUsd });
+  assert.equal(r.usd, 24); // 2% of $1200, below the $812 market value
+  assert.match(r.note, /2%/);
 });
 test("unlisted token with thin volume, stale trades or tiny value is excluded", () => {
   assert.match(exclusionReason({ coinId: null, valueUsd: 50, history: historyFromCandles(hourly([200, 100, 50]), T) }), /traded only \$350/);
@@ -91,12 +92,23 @@ test("one pumped hour of volume does not count, three active hours do", () => {
   assert.match(exclusionReason({ coinId: null, valueUsd: 500, history: pumped }), /only 1 of the 24 hours/);
   assert.equal(historyFromCandles(hourly([400, 400, 400]), T).volume24hUsd, 1200);
 });
-test("unlisted token counts in totals at no more than its pool could pay", () => {
-  const p = { status: "ok", route: "pool", usd: 10, reserveUsdNow: 1000 };
-  const c = countedUsd(100, p, false); // market $1000 into a $1000 pool
-  assert.ok(c.capped && c.usd < 500, String(c.usd));
-  assert.deepEqual(countedUsd(100, p, true), { usd: 1000, capped: false });
-  assert.equal(countedUsd(100, { ...p, reserveUsdNow: 0 }, false).usd, 0);
+test("realisable: listed = market, unlisted capped at 2% of the day's pool volume", () => {
+  const p = { status: "ok", route: "pool", usd: 10, reserveUsdNow: 0 };
+  assert.equal(realisableUsd(100, p, { listed: true, volume24hUsd: null }).usd, 1000);
+  assert.equal(realisableUsd(100, p, { listed: false, volume24hUsd: 10000 }).usd, 200);
+  assert.equal(realisableUsd(1, p, { listed: false, volume24hUsd: 10000 }).usd, 10); // small payment: market value
+  assert.equal(realisableUsd(100, p, { listed: false, volume24hUsd: null }).usd, null);
+});
+test("token accounts: stablecoins first, then larger balances, empty accounts last", () => {
+  const order = orderTokenAccounts([
+    { pubkey: "empty-usdc", mint: fx.usdc, uiAmount: 0 },
+    { pubkey: "bonk-big", mint: fx.bonk, uiAmount: 5e6 },
+    { pubkey: "empty-x", mint: "X", uiAmount: 0 },
+    { pubkey: "usdt", mint: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", uiAmount: 3 },
+    { pubkey: "usdc", mint: fx.usdc, uiAmount: 120 },
+    { pubkey: "bonk-small", mint: fx.bonk, uiAmount: 10 },
+  ]).map((a) => a.pubkey);
+  assert.deepEqual(order, ["usdc", "usdt", "bonk-big", "bonk-small", "empty-usdc", "empty-x"]);
 });
 test("low trust score warns but does not exclude", () => {
   assert.match(rowWarnings(12)[0], /Low trust score/);
@@ -105,13 +117,6 @@ test("low trust score warns but does not exclude", () => {
 });
 test("candles older than 24 h do not count as volume", () => {
   assert.equal(historyFromCandles([[T - 30 * 3600, 1, 1, 1, 1, 5000]], T).volume24hUsd, 0);
-});
-test("constant product: small sale ~ market minus fee, large sale much less", () => {
-  const small = constantProductOutUsd(1, 1, 1_000_000);
-  assert.ok(small > 0.997 && small < 0.9976, String(small));
-  const big = constantProductOutUsd(1000, 1, 2000); // dump the whole USD side worth
-  assert.ok(big < 500, String(big));
-  assert.equal(constantProductOutUsd(0, 1, 1000), 0);
 });
 
 test("request budget: child calls count against the parent, abort stops work", () => {
@@ -126,5 +131,60 @@ test("request budget: child calls count against the parent, abort stops work", (
   assert.throws(() => b.spend(), (e) => e instanceof BudgetError && e.kind === "aborted");
   assert.throws(() => new Budget(100, -1).spend(), (e) => e.kind === "deadline");
 });
+
+// Full statement against a mocked network: a failing price source must give "not priced", never "excluded".
+{
+  const { registerHooks } = await import("node:module");
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  // lib files import each other without extensions (bundler style): add ".ts" for Node.
+  registerHooks({
+    resolve(spec, ctx, next) {
+      if (spec.startsWith(".") && !path.extname(spec) && ctx.parentURL?.includes("/lib/")) return next(spec + ".ts", ctx);
+      return next(spec, ctx);
+    },
+  });
+  process.env.PAYSLIP_FAST_HTTP = "1";
+  process.env.PAYSLIP_CACHE_DIR = mkdtempSync(path.join(tmpdir(), "payslip-check-"));
+  delete process.env.COINGECKO_API_KEY;
+  const { buildPayslip, SOURCE_UNAVAILABLE } = await import("../lib/payslip.ts");
+  const tx = fx.txs.incoming_usdc_to_ata_via_relayer;
+  const realFetch = globalThis.fetch;
+  const mockFetch = (gtStatus) => async (url, init) => {
+    const u = String(url);
+    const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    if (init?.body) {
+      const { method } = JSON.parse(init.body);
+      if (method === "getTokenAccountsByOwner") return json({ result: { value: [] } });
+      if (method === "getSignaturesForAddress") return json({ result: [{ signature: "sigAta", blockTime: T, err: null }] });
+      if (method === "getTransaction") return json({ result: { ...tx, blockTime: T } });
+    }
+    if (u.includes("geckoterminal") || u.includes("/onchain/")) return json({ errors: [{ title: "x" }] }, gtStatus);
+    return json({}, 500);
+  };
+  const runWith = async (gtStatus) => {
+    globalThis.fetch = mockFetch(gtStatus);
+    try {
+      return await buildPayslip(W, "2025-11-19", "2025-11-21", "UAH");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  };
+  for (const status of [429, 503, 400]) {
+    const r = await runWith(status);
+    test(`price source answering ${status} gives "not priced, retry", not excluded`, () => {
+      assert.equal(r.rows.length, 1);
+      assert.equal(r.rows[0].status, "not_priced");
+      assert.equal(r.rows[0].reason, SOURCE_UNAVAILABLE);
+      assert.equal(r.totals.marketIncomplete, true);
+    });
+  }
+  const nf = await runWith(404);
+  test("token truly unknown (404 everywhere) is excluded as having no pool", () => {
+    assert.equal(nf.rows[0].status, "excluded");
+    assert.match(nf.rows[0].reason, /no trading pool/);
+  });
+}
 
 console.log(`\n${passed} checks passed`);

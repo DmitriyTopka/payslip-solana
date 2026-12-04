@@ -4,11 +4,12 @@ import { mkdir, readdir, readFile, stat, unlink, writeFile } from "node:fs/promi
 import path from "node:path";
 import type { Budget } from "./budget";
 
-const CACHE_DIR = path.join(process.cwd(), ".cache");
+const CACHE_DIR = process.env.PAYSLIP_CACHE_DIR || path.join(process.cwd(), ".cache");
+const FAST = process.env.PAYSLIP_FAST_HTTP === "1"; // tests only: no pacing or backoff
 const MEM_MAX = 2000; // entries, LRU
 const DISK_MAX_FILES = 5000; // ~50 MB at ~10 KB per transaction
 const mem = new Map<string, { t: number; data: unknown }>();
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, FAST ? 0 : ms));
 
 export const FOREVER = Number.POSITIVE_INFINITY;
 
@@ -84,11 +85,13 @@ export function sourceLabel(url: string): string {
 }
 
 export class HttpError extends Error {
-  public where: string;
-  constructor(public status: number, url: string) {
+  where: string;
+  status: number;
+  constructor(status: number, url: string) {
     const label = sourceLabel(url);
     super(`HTTP ${status} from ${label}`);
     this.where = label;
+    this.status = status;
   }
 }
 

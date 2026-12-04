@@ -9,7 +9,7 @@ What the statement shows for each incoming payment:
 - the amount and who sent it (with a link to the transaction on Solscan)
 - the USD price near the payment time and where it came from: a CoinGecko coin price, or the last trade in the token's main pool, with the time gap in minutes
 - the value at the market rate in your currency, and for UAH also at the official National Bank of Ukraine rate
-- "Realisable": roughly what you could get by selling that amount into its pool today
+- "Realisable": roughly what the payment could have been sold for. Listed tokens count at market value; unlisted tokens at no more than 2% of what their pool traded in the 24 h before the payment
 - spam airdrops and dust are folded into an "Excluded" block with the reason
 
 Read-only: no wallet connection, no login, no database.
@@ -45,9 +45,9 @@ API responses are cached in memory and in `.cache/` so a repeated statement does
 |---|---|
 | `/onchain/networks/solana/tokens/{mint}/info` | Token name, symbol, `coingecko_coin_id` (decides the price route) |
 | `/onchain/networks/solana/tokens/{mint}/pools` | The token's pools, the most liquid one is used for small tokens and for "Realisable" |
-| `/coins/{id}/market_chart/range` | Price of a listed token in the hour around the payment |
-| `/onchain/networks/solana/pools/{pool}/ohlcv/minute` | Price of an unlisted token: the last trade in its pool before the payment, even if the pool is empty today |
-| `/onchain/networks/solana/pools/{pool}/ohlcv/hour` | 24 h trading volume before the payment, used to tell a real token from a spam airdrop |
+| `/onchain/networks/solana/pools/{pool}/ohlcv/minute` | Price at the payment minute: the last trade in one of the token's top 3 pools within 60 minutes, even if the pool is empty today |
+| `/coins/{id}/market_chart/range` | Price of USDC and USDT, and the fallback for listed tokens when no pool traded near the payment (hourly points for older dates) |
+| `/onchain/networks/solana/pools/{pool}/ohlcv/hour` | 24 h trading volume before the payment: tells a real token from a spam airdrop and caps "Realisable" for unlisted tokens |
 | `/coins/usd-coin/history` | Market USD rate in UAH, EUR, NGN, INR, PHP on the payment day |
 | `/simple/price` | Same rate for today |
 
@@ -64,10 +64,10 @@ Every statement lists the endpoints it used under the table, and each row links 
 - Not tax advice. Values are estimates for your own records.
 - It does not prove where the money came from. A sender address is not a person.
 - Only UAH has an official central bank rate (NBU). Other currencies use the CoinGecko market rate, and the screen says so.
-- One statement reads at most 300 transactions and prices at most 60 payments within 25 seconds. A busy wallet gets a partial statement marked as such; running it again continues from cache.
-- Pool volume and price of a token that is not listed on CoinGecko can be pumped by its owner. Such a token is kept only if its pool traded in at least 3 separate hours of the day before the payment, and it counts in totals at no more than what the pool could actually pay at today's depth. A low GeckoTerminal trust score shows a warning on the row.
+- One statement reads at most 40 pages of signatures (wallet first, then token accounts, stablecoins and larger balances first), 300 transactions, and prices at most 60 payments within 25 seconds. A busy wallet gets a partial statement marked as such; running it again continues from cache.
+- Pool volume and price of a token that is not listed on CoinGecko can be pumped by its owner. Such a token is kept only if its pool traded in at least 3 separate hours of the day before the payment. The market total includes it at market price and says so; the realisable total caps it at 2% of that day's pool volume. A low GeckoTerminal trust score shows a warning on the row.
 - A price more than 60 minutes away from the payment is not used: the row says "Not priced" instead of guessing.
-- "Realisable" uses today's pool depth, historical liquidity is not available. For an empty pool it stays blank.
+- "Realisable" is a rule of thumb (2% of the day's pool volume), not a quote.
 - Token accounts that were already closed are not found, so old transfers to them can be missed.
 
 ## Screenshots
