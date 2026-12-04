@@ -34,7 +34,10 @@ async function mapLimit<T>(items: T[], n: number, fn: (t: T, i: number) => Promi
 export async function recheck(c: Canon, signal?: AbortSignal, client = "local"): Promise<RecheckResult> {
   const budget = new Budget(maxCalls(), REQUEST_DEADLINE_MS, signal);
   const { lo: fromTs, hi: toTs } = periodBounds(c);
-  const out: FreshRow[] = c.rows.map((r) => ({
+  // Rows and excluded payments are rechecked the same way: an excluded payment must really fail
+  // the statement's rules, or it was hidden from the totals.
+  const items: { signature: string; mint: string; ts?: string }[] = [...c.rows, ...c.excluded];
+  const out: FreshRow[] = items.map((r) => ({
     signature: r.signature, mint: r.mint, found: false, ts: null, amount: null, symbol: null,
     usdPrice: null, priceRoute: null, pointTs: null, fiatRate: null, nbuRate: null, realisableFiat: null, excludedReason: null, error: null,
   }));
@@ -45,7 +48,7 @@ export async function recheck(c: Canon, signal?: AbortSignal, client = "local"):
     return memo.get(k) as Promise<T>;
   };
   try {
-    await mapLimit(c.rows, PARALLEL, async (r, i) => {
+    await mapLimit(items, PARALLEL, async (r, i) => {
       const row = out[i];
       // 1. The transaction, read again.
       let tx;
@@ -62,7 +65,7 @@ export async function recheck(c: Canon, signal?: AbortSignal, client = "local"):
       }
       row.found = true;
       row.ts = tx.blockTime ?? null;
-      const ts = row.ts ?? Number(r.ts);
+      const ts = row.ts ?? Number(r.ts ?? 0);
       const mine = incomingFromTx(tx, c.wallet).filter((t) => t.mint === r.mint);
       row.amount = mine.reduce((s, t) => s + t.amount, 0);
       // Anyone can sign a statement for their own key, so the signature does not limit what is
@@ -130,9 +133,9 @@ export async function recheck(c: Canon, signal?: AbortSignal, client = "local"):
         if (!(e instanceof RpcError)) throw e;
       }
     }
-    return { status: "ready", rows: out, coverage };
+    return { status: "ready", rows: out.slice(0, c.rows.length), excluded: out.slice(c.rows.length), coverage };
   } catch (e) {
-    if (e instanceof NotReady) return { status: "computing", message: "Still rechecking, retry in a few seconds", progress: { rowsChecked: done, rowsTotal: c.rows.length } };
+    if (e instanceof NotReady) return { status: "computing", message: "Still rechecking, retry in a few seconds", progress: { rowsChecked: done, rowsTotal: items.length } };
     throw e;
   }
 }

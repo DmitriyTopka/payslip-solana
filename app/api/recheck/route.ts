@@ -20,10 +20,10 @@ export async function POST(req: Request) {
   const { c, sig } = p;
   const periodBad = periodError(c.from, c.to);
   if (periodBad) return bad(periodBad);
-  if (!c.rows.length) return bad("No rows to recheck.");
+  if (!c.rows.length && !c.excluded.length) return bad("Nothing to recheck.");
   // A signed statement must not count one payment twice. (A row outside the period is not refused
   // here: the check page marks just that row.)
-  if (duplicateRows(c.rows).length) return bad("A row repeats: the same transaction and token appear twice.");
+  if (duplicateRows([...c.rows, ...c.excluded]).length) return bad("A row repeats: the same transaction and token appear twice.");
   // The signature only filters out junk and edited links. It is not access control: anyone can
   // sign a statement with their own key. lib/recheck therefore fetches prices only for payments
   // the chain really shows.
