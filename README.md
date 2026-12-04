@@ -1,36 +1,74 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Payslip
 
-## Getting Started
+Paid in crypto? Get a statement of the payments you received on Solana, in your own currency, with a source for every rate. Not tax advice.
 
-First, run the development server:
+Payslip is for freelancers and contributors who get paid in USDC, SOL and smaller tokens but report income in hryvnia, euro, naira, rupee or peso. Their accountant usually has no wallet. Payslip gives both of them one readable page: what came in, when, what it was worth at that minute, and a link to check every number.
+
+What the statement shows for each incoming payment:
+
+- the amount and who sent it (with a link to the transaction on Solscan)
+- the USD price near the payment time and where it came from: a CoinGecko coin price, or the last trade in the token's main pool, with the time gap in minutes
+- the value at the market rate in your currency, and for UAH also at the official National Bank of Ukraine rate
+- "Realisable": roughly what you could get by selling that amount into its pool today
+- spam airdrops and dust are folded into an "Excluded" block with the reason
+
+Read-only: no wallet connection, no login, no database.
+
+## For judges (60 seconds)
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+cp .env.example .env.local   # all values are optional
+npm install
+npm run dev                  # open http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Paste any Solana address that receives payments, pick a period and a currency, press "Build statement". If `DEMO_WALLET` is set, a "Try a demo wallet" link fills in our demo address.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Offline checks of the income rule and the spam filter: `npm run check`.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Setup
 
-## Learn More
+Variables in `.env.example`, all optional:
 
-To learn more about Next.js, take a look at the following resources:
+| Variable | What it does |
+|---|---|
+| `COINGECKO_API_KEY` | CoinGecko key. With it the app calls `pro-api.coingecko.com` with the `x-cg-pro-api-key` header; without it, the public CoinGecko and GeckoTerminal endpoints with their tight limits. Read on the server only. |
+| `SOLANA_RPC` | Solana RPC endpoint. Default `https://solana-rpc.publicnode.com`. |
+| `SOLANA_RPC_ACCOUNTS` | RPC for `getTokenAccountsByOwner`, which publicnode blocks. Default `https://api.mainnet-beta.solana.com`. |
+| `DEMO_WALLET` | Address behind the "Try a demo wallet" link. Hidden when empty. |
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+API responses are cached in memory and in `.cache/` so a repeated statement does not call the APIs again.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## How Coingecko API is used
 
-## Deploy on Vercel
+| Endpoint | Why |
+|---|---|
+| `/onchain/networks/solana/tokens/{mint}/info` | Token name, symbol, `coingecko_coin_id` (decides the price route) |
+| `/onchain/networks/solana/tokens/{mint}/pools` | The token's pools, the most liquid one is used for small tokens and for "Realisable" |
+| `/coins/{id}/market_chart/range` | Price of a listed token in the hour around the payment |
+| `/onchain/networks/solana/pools/{pool}/ohlcv/minute` | Price of an unlisted token: the last trade in its pool before the payment, even if the pool is empty today |
+| `/onchain/networks/solana/pools/{pool}/ohlcv/hour` | 24 h trading volume before the payment, used to tell a real token from a spam airdrop |
+| `/coins/usd-coin/history` | Market USD rate in UAH, EUR, NGN, INR, PHP on the payment day |
+| `/simple/price` | Same rate for today |
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+Every statement lists the endpoints it used under the table, and each row links to the coin or pool page so anyone can recheck the price.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## How Solana is used
+
+- `getTokenAccountsByOwner` (spl-token and Token-2022) finds the wallet's token accounts, because a token transfer names the token account, not the wallet.
+- `getSignaturesForAddress` on the wallet and each token account lists transactions in the period.
+- `getTransaction` (jsonParsed, version 1) gives balances before and after. A payment counts as income when the wallet's balance of one token goes up and nothing else goes down, except its own fee and one account rent. Swaps, purchases and rent refunds are not income. The sender is the owner of the source account in the transfer instruction.
+
+## Known limits
+
+- Not tax advice. Values are estimates for your own records.
+- It does not prove where the money came from. A sender address is not a person.
+- Only UAH has an official central bank rate (NBU). Other currencies use the CoinGecko market rate, and the screen says so.
+- One statement reads at most 300 transactions and prices at most 60 payments within 25 seconds. A busy wallet gets a partial statement marked as such; running it again continues from cache.
+- A price more than 60 minutes away from the payment is not used: the row says "Not priced" instead of guessing.
+- "Realisable" uses today's pool depth, historical liquidity is not available. For an empty pool it stays blank.
+- Token accounts that were already closed are not found, so old transfers to them can be missed.
+
+## Screenshots
+
+<!-- 2-4 screenshots: statement table, a dead-pool row with its source, excluded block, accountant view -->
