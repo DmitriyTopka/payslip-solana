@@ -36,6 +36,16 @@ function gapText(gap: number) {
 }
 const short = (s: string) => s.slice(0, 4) + "..." + s.slice(-4);
 
+// Why a total is incomplete, saying only what is true of this statement.
+function incompleteWhy(data: Payslip, rowGap: string, missing: number): string {
+  const parts = [
+    data.scan.truncated ? "not every transaction of the period is covered" : "",
+    data.totals.counts.not_priced ? `${data.totals.counts.not_priced} payments could not be priced` : "",
+    missing ? `${missing} ${missing === 1 ? "payment has" : "payments have"} ${rowGap}` : "",
+  ].filter(Boolean);
+  return parts.join(", ") + ".";
+}
+
 function SourceText({ p }: { p: PriceSource }) {
   if (p.status !== "ok" || !p.usd || p.pointTs == null) return null;
   const where = p.route === "pool" ? `pool ${p.poolName}` : `CoinGecko (${p.coinId})`;
@@ -68,16 +78,18 @@ function Row({ r, currency }: { r: PayslipRow; currency: Currency }) {
           {fmtAmount(r.amount)} {r.symbol}
         </div>
         <div className="text-xs text-slate-500">
-          from {r.sender ? (
-            <a className="underline underline-offset-2" href={`https://solscan.io/account/${r.sender}`} target="_blank" rel="noreferrer">{short(r.sender)}</a>
-          ) : "the wallet itself"}{" "}
+          {r.sender && (
+            <>
+              from <a className="underline underline-offset-2" href={`https://solscan.io/account/${r.sender}`} target="_blank" rel="noreferrer">{short(r.sender)}</a>{" "}
+            </>
+          )}
           {r.invoice ? (
             <span className="ml-1 rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-800">
               {r.senderLabel}
               <Help k="invoice" />
             </span>
           ) : (
-            <span className="text-slate-400">({r.senderLabel})</span>
+            r.senderLabel && <span className="text-slate-400">({r.senderLabel})</span>
           )}
         </div>
       </td>
@@ -243,7 +255,7 @@ export default function Statement({ demoWallet }: { demoWallet?: string | null }
             {data.scan.coverage ? (
               <>
                 Covers {fmtShort(data.scan.coverage.from)} to {fmtShort(data.scan.coverage.to)} UTC, {data.scan.truncated ? `the ${data.scan.coverage.count} newest transactions` : `all ${data.scan.coverage.count} transactions of the period`}.
-                {data.scan.truncated && " Narrow the period to cover the rest."}
+                {data.scan.truncated && data.scan.narrow && " A shorter period covers more of it."}
               </>
             ) : (
               <>No transactions found in this period{data.scan.truncated ? " from this data source" : ""}.</>
@@ -254,21 +266,27 @@ export default function Statement({ demoWallet }: { demoWallet?: string | null }
           <div className="mb-6 grid gap-3 sm:grid-cols-3">
             <Total label="Total at market rate" help="market" value={money(data.totals.market, cur)} hint={[
                 `${data.totals.counts.ok} payments, CoinGecko USD to ${cur}.`,
-                data.totals.marketIncomplete ? `Incomplete: ${[data.scan.truncated ? "not every transaction is covered" : "", data.totals.counts.not_priced ? `${data.totals.counts.not_priced} payments could not be priced` : ""].filter(Boolean).join(", ")}.` : "",
+                data.totals.marketIncomplete ? `Incomplete: ${[data.scan.truncated ? "not every transaction of the period is covered" : "", data.totals.counts.not_priced ? `${data.totals.counts.not_priced} payments could not be priced` : ""].filter(Boolean).join(", ")}.` : "",
                 data.totals.unlistedCount ? `Includes ${data.totals.unlistedCount} unlisted ${data.totals.unlistedCount === 1 ? "token" : "tokens"} at market price, see realisable.` : "",
               ].filter(Boolean).join(" ")} />
             {data.totals.nbu != null ? (
-              <Total label="Total at NBU rate" help="nbu" value={money(data.totals.nbu, cur)} hint={data.totals.nbuIncomplete ? "Incomplete: some payments have no price or no NBU rate for their day" : "Official rate of the National Bank of Ukraine on each day"} />
+              <Total label="Total at NBU rate" help="nbu" value={money(data.totals.nbu, cur)} hint={data.totals.nbuIncomplete ? `Incomplete: ${incompleteWhy(data, "no NBU rate for its day", data.rows.filter((r) => r.status === "ok" && r.valueFiatNbu == null).length)}` : "Official rate of the National Bank of Ukraine on each day"} />
             ) : (
               <Total label="Official rate" value="-" hint={`Central bank rates are shown for UAH only. ${cur} uses the CoinGecko market rate.`} />
             )}
-            <Total label="Realisable" help="realisable" value={money(data.totals.realisable, cur)} hint={data.totals.realisableIncomplete ? "Incomplete: some payments have no price or no trading history" : "What you could get by selling, given how much the pool traded"} />
+            <Total label="Realisable" help="realisable" value={money(data.totals.realisable, cur)} hint={data.totals.realisableIncomplete ? `Incomplete: ${incompleteWhy(data, "no trading history", data.rows.filter((r) => r.status === "ok" && r.realisableFiat == null).length)}` : "What you could get by selling, given how much the pool traded"} />
           </div>
 
           <SignPanel payslip={data} />
 
           {main.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">No incoming payments in this period.</p>
+            <p className="rounded-lg border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">
+              {data.scan.truncated && data.scan.coverage
+                ? `No incoming payments in the covered part (${fmtShort(data.scan.coverage.from)} to ${fmtShort(data.scan.coverage.to)} UTC).`
+                : data.scan.truncated
+                  ? "No incoming payments in the part that could be read."
+                  : "No incoming payments in this period."}
+            </p>
           ) : (
             <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white px-4 shadow-sm">
               <table className="w-full text-sm">

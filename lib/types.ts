@@ -46,7 +46,7 @@ export type PayslipRow = {
   symbol: string;
   amount: number;
   sender: string | null;
-  senderLabel: string; // "unknown sender" until a label exists
+  senderLabel: string; // invoice label, or empty
   invoice: string | null; // invoice number the payment refers to, see lib/invoice
   price: PriceSource;
   valueUsd: number | null;
@@ -91,6 +91,7 @@ export type Payslip = {
   scan: {
     signaturesScanned: number;
     truncated: boolean;
+    narrow: boolean; // cut by the transaction or page limit: a shorter period covers more
     rowLimitHit: boolean;
     reasons: string[];
     coverage: { from: number; to: number; count: number } | null; // unix seconds of oldest and newest covered tx

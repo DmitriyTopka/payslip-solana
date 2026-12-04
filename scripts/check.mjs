@@ -629,7 +629,7 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(invSp.rows[0].senderLabel, "Paid · invoice 7");
     assert.equal(st.canonical(invSp).rows[0].invoice, "7");
     assert.equal(plainSp.rows[0].invoice, null);
-    assert.equal(plainSp.rows[0].senderLabel, "unknown sender");
+    assert.equal(plainSp.rows[0].senderLabel, ""); // no invented sender label
     assert.equal("invoice" in st.canonical(plainSp).rows[0], false); // older links keep their hash
   });
   // Recheck: the reference of the claimed invoice number is derived again and looked for.
@@ -908,7 +908,7 @@ test("request budget: child calls count against the parent, abort stops work", (
 
 // Page cap is handed out in address order: a mocked RPC with different delays gives the same coverage twice.
 {
-  const { coveredSignatures } = await import("../lib/incoming.ts");
+  const { coveredSignatures, PAGE_SIZE: incoming_PAGE_SIZE } = await import("../lib/incoming.ts");
   const { mkdtempSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const path = await import("node:path");
@@ -998,6 +998,31 @@ test("request budget: child calls count against the parent, abort stops work", (
     // A cut statement built on it starts at or after listedFrom, so the recheck can check it.
     const cutAt = Math.min(...tie.sigs.map((s) => s.blockTime));
     assert.ok(cutAt >= tie.listedFrom);
+  });
+  // A busy wallet: every page is mostly failed transactions, so the page limit stops the listing.
+  // The cause shown is our limit, with advice to shorten the period, never "history is not available".
+  process.env.PAYSLIP_CACHE_DIR = mkdtempSync(path.join(tmpdir(), "payslip-busy-"));
+  globalThis.fetch = async (_url, init) => {
+    const { method, params } = JSON.parse(init.body);
+    const json = (result) => new Response(JSON.stringify({ result }), { status: 200 });
+    if (method === "getTokenAccountsByOwner") return json({ value: [] });
+    const page = params[1].before ? Number(params[1].before.split(":")[1]) + 1 : 0;
+    return json(Array.from({ length: params[1].limit }, (_, k) => ({ signature: `busy:${page}:${k}`, blockTime: T0 + 80000 - page * 1000 - k / 10, err: k % 100 === 0 ? null : { InstructionError: [0, "Custom"] } })));
+  };
+  let busy;
+  try {
+    busy = await coveredSignatures("Busy".padEnd(43, "B"), T0, T0 + 86400, new Budget(500, 60_000));
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  test("cut by our own limits: the real cause is named, a shorter period is suggested, no claim that history is missing", () => {
+    assert.equal(tie.narrow, true);
+    assert.match(tie.reasons[0], /more than 300 transactions: the statement reads the newest 300/);
+    assert.equal(busy.truncated, true);
+    assert.equal(busy.narrow, true);
+    assert.equal(busy.sigs.length, 3 * incoming_PAGE_SIZE / 100);
+    assert.match(busy.reasons[0], /read up to its page limit/);
+    for (const r of [...tie.reasons, ...busy.reasons]) assert.doesNotMatch(r, /History before|not available from this data source/);
   });
   const whole = await listing("whole");
   const noAccounts = await listing("noacc", { accountsFail: true });
@@ -1248,8 +1273,9 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.ok(shared.reasons.some((r) => /this period could not be reached/.test(r)), shared.reasons.join("; "));
     assert.ok(shared.sigs.some((x) => x.signature.startsWith("Shared")), "the wallet's own part of the period is listed");
     assert.ok(!shared.sigs.some((x) => x.signature.startsWith("acc0")), "the blocked account is not listed");
-    assert.equal(rewinds("acc6"), 0); // the 7th address is past the first 5 accounts: listed from the newest, no skipping
-    assert.ok(sharedCalls.some(([x, l]) => x === "acc6" && l === 100));
+    // The 7th address is past the first 5 accounts: listed from the newest in one page, no skipping.
+    assert.equal(sharedCalls.filter(([x]) => x === "acc6").length, 1);
+    assert.ok(sharedCalls.some(([x, l]) => x === "acc6" && l === incoming.PAGE_SIZE));
   });
 }
 

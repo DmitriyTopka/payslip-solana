@@ -57,7 +57,7 @@ function classify(e: unknown): "retry" | "unavailable" {
 function emptyRow(t: IncomingTransfer): PayslipRow {
   return {
     signature: t.signature, time: t.time, mint: t.mint, symbol: t.mint.slice(0, 4) + "...", amount: t.amount,
-    sender: t.sender, senderLabel: t.invoice ? `Paid · invoice ${t.invoice}` : t.invoiceRefs ? ambiguousText(t.invoiceRefs) : "unknown sender", invoice: t.invoice ? String(t.invoice) : null,
+    sender: t.sender, senderLabel: t.invoice ? `Paid · invoice ${t.invoice}` : t.invoiceRefs ? ambiguousText(t.invoiceRefs) : "", invoice: t.invoice ? String(t.invoice) : null,
     price: { status: "not_priced" }, valueUsd: null, valueFiatMarket: null, valueFiatNbu: null,
     realisableFiat: null, realisableNote: null, note: null, listed: true, fxMarket: null, fxNbu: null, status: "not_priced", reason: null,
   };
@@ -257,7 +257,7 @@ export async function buildPayslip(address: string, from: string, to: string, cu
         realisableIncomplete: cut || notPriced > 0 || ok.some((r) => r.realisableFiat == null),
         counts: { ok: ok.length, not_priced: notPriced, excluded: rows.filter((r) => r.status === "excluded").length },
       },
-      scan: { signaturesScanned: scan.signaturesScanned, truncated: cut, rowLimitHit, reasons: scan.reasons, coverage: scan.coverage, asOf: scan.asOf },
+      scan: { signaturesScanned: scan.signaturesScanned, truncated: cut, narrow: scan.narrow, rowLimitHit, reasons: scan.reasons, coverage: scan.coverage, asOf: scan.asOf },
       attribution: { text: "Data by Coingecko API", url: "https://www.coingecko.com/en/api", endpoints: [...endpoints].sort() },
       notice: "Not tax advice. Values are estimates for your own records.",
     };

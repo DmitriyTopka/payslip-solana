@@ -27,7 +27,9 @@ const HISTORY_ARCHIVAL = () =>
   process.env.SOLANA_RPC_HISTORY_ARCHIVAL
     ? process.env.SOLANA_RPC_HISTORY_ARCHIVAL === "1"
     : RPC_HISTORY() === MAINNET_BETA || RPC_HISTORY() === HELIUS();
-export const PAGE_SIZE = 100;
+// 1000 per page: busy wallets have many failed transactions, and pages of 100 ran out before
+// MAX_TX good ones (3 pages gave 191 of 300 on a bot wallet). The cap stays MAX_TX either way.
+export const PAGE_SIZE = 1000;
 export const MAX_PAGES = 3; // per address
 export const MAX_TX = 300;
 const LIST_PARALLEL = 8; // addresses listed at once
@@ -126,15 +128,16 @@ const ddmm = (ts: number) => {
   return `${String(d.getUTCDate()).padStart(2, "0")}.${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 };
 
+// narrow: the statement was cut by our own limits (transaction or page cap), so a shorter period helps.
 // listedFrom: every transaction of the period at or after this time is in `sigs` (null: there is a
 // hole that no time bounds, e.g. token accounts that could not be listed). When a listing stops at
 // block time t, other transactions of that same second may be unseen, so every transaction at t
 // and older is dropped and listedFrom is t + 1: the statement covers exactly what it promises.
-type Snapshot = { sigs: { signature: string; blockTime: number }[]; truncated: boolean; reasons: string[]; takenAt: number; listedFrom: number | null };
+type Snapshot = { sigs: { signature: string; blockTime: number }[]; truncated: boolean; reasons: string[]; takenAt: number; listedFrom: number | null; narrow: boolean };
 
 // Lists the covered transactions once and freezes the list (10 min for a period that ends now).
 export async function coveredSignatures(wallet: string, fromTs: number, toTs: number, budget: Budget): Promise<Snapshot> {
-  const name = `scan:v6:${maskKey(RPC_HISTORY())}:${wallet}:${fromTs}:${toTs}`;
+  const name = `scan:v7:${maskKey(RPC_HISTORY())}:${wallet}:${fromTs}:${toTs}`;
   const live = toTs * 1000 > Date.now() - 3600_000;
   const snap = await snapshotGet<Snapshot>(name, live ? 10 * 60_000 : FOREVER);
   if (snap) return snap;
@@ -209,7 +212,9 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
       bound(null);
     }
   }
-  let historyFrom: number | null = null; // latest "history starts here" among incomplete addresses
+  let historyFrom: number | null = null; // latest start of history among non-archival sources that ended
+  let pageCap = false; // a listing stopped at its page limit
+  let txCap = false; // MAX_TX transactions reached
   // Addresses are fetched LIST_PARALLEL at a time (a mainnet-beta page takes about 6 s), but the
   // MAX_TOTAL_PAGES pages are handed out in address order, as if read one by one: who answers
   // first never changes which pages count, so the same wallet always gives the same coverage.
@@ -245,10 +250,13 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
         if (oldestSeen && oldestSeen > 0) sourceFrom = Math.max(sourceFrom ?? 0, oldestSeen);
         else if (sigs.length) hole = true;
       } else if (!complete || atMax) bound(oldestSeen);
+      if (atMax) txCap = true;
       if (!complete) {
         truncated = true;
         if (allowed < MAX_PAGES && used >= allowed) capped = true;
-        if (oldestSeen != null && oldestSeen > fromTs) historyFrom = Math.max(historyFrom ?? 0, oldestSeen);
+        else if (!sourceEnd) pageCap = true;
+        // Only a source that keeps part of history, answering an empty page, means history is missing.
+        if (sourceEnd && oldestSeen != null && oldestSeen > fromTs) historyFrom = Math.max(historyFrom ?? 0, oldestSeen);
       }
       for (const s of sigs) bySig.set(s.signature, s);
     });
@@ -261,8 +269,12 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
   if (sorted.length > MAX_TX) {
     sorted.length = MAX_TX;
     truncated = true;
+    txCap = true;
     bound(sorted[MAX_TX - 1].blockTime);
   }
+  // The real cause first: our own limits, then what the data source could not give.
+  if (txCap) reasons.unshift(`The period has more than ${MAX_TX} transactions: the statement reads the newest ${MAX_TX}`);
+  else if (pageCap) reasons.unshift("The list of transactions was read up to its page limit: older ones in the period are not covered");
   let listedFrom: number | null = hole ? null : Math.max(fromTs, sourceFrom ?? 0);
   let kept = sorted;
   if (!hole && boundary != null) {
@@ -270,7 +282,7 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
     listedFrom = Math.max(listedFrom!, boundary + 1);
     truncated = true; // older transactions of the period exist and are not listed
   }
-  const out: Snapshot = { sigs: kept.map((s) => ({ signature: s.signature, blockTime: s.blockTime ?? 0 })), truncated, reasons, takenAt: Math.floor(Date.now() / 1000), listedFrom };
+  const out: Snapshot = { sigs: kept.map((s) => ({ signature: s.signature, blockTime: s.blockTime ?? 0 })), truncated, reasons, takenAt: Math.floor(Date.now() / 1000), listedFrom, narrow: txCap || pageCap };
   await snapshotSet(name, out);
   return out;
 }
@@ -486,6 +498,7 @@ export async function fetchIncoming(wallet: string, fromTs: number, toTs: number
   return {
     transfers: out,
     signaturesScanned: snap.sigs.length,
+    narrow: snap.narrow, // a shorter period would cover more
     sigTimes: times, // block time of every listed transaction, for checking a cut statement
     listedFrom: snap.listedFrom, // every transaction at or after this time was listed (null: unknown)
     unreadTimes: res.unreadTimes, // block times of listed transactions that could not be read
