@@ -1290,13 +1290,15 @@ test("request budget: child calls count against the parent, abort stops work", (
   // The skip budget is shared by the whole statement, in address order, and only the wallet and
   // its first 5 token accounts are skipped. Wallet: 30 pages newer; first account: 30 pages too.
   const accts = Array.from({ length: 7 }, (_, i) => ({ pubkey: `acc${i}`, account: { data: { parsed: { info: { mint: "M", tokenAmount: { uiAmountString: String(100 - i) } } } } } }));
-  const newerOf = (addr) => (addr === "acc0" || addr.startsWith("Shared") ? 30_000 : addr === "acc6" ? 500 : 0);
+  let allFar = false;
+  const newerOf = (addr) => (allFar && addr !== "far6" ? 100_000 : addr === "acc0" || addr.startsWith("Shared") ? 30_000 : addr === "acc6" ? 500 : 0);
   const sharedCalls = [];
   process.env.PAYSLIP_CACHE_DIR = mkdtempSync(path.join(tmpdir(), "payslip-shared-"));
-  globalThis.fetch = async (_url, init) => {
+  const sharedFetch = async (_url, init) => {
     const body = JSON.parse(init.body);
     const json = (x) => new Response(JSON.stringify({ result: x }), { status: 200 });
-    if (body.method === "getTokenAccountsByOwner") return json({ value: body.params[1].programId.startsWith("Tokenkeg") ? accts : [] });
+    const owned = allFar ? accts.map((x, i) => ({ ...x, pubkey: `far${i}` })) : accts;
+    if (body.method === "getTokenAccountsByOwner") return json({ value: body.params[1].programId.startsWith("Tokenkeg") ? owned : [] });
     const [addr, opt] = body.params;
     sharedCalls.push([addr, opt.limit]);
     const n = newerOf(addr);
@@ -1311,6 +1313,7 @@ test("request budget: child calls count against the parent, abort stops work", (
     }
     return json(out);
   };
+  globalThis.fetch = sharedFetch;
   let shared;
   try {
     shared = await incoming.coveredSignatures("Shared".padEnd(43, "S"), T0, toTs, new Budget(2000, 60_000));
@@ -1328,6 +1331,26 @@ test("request budget: child calls count against the parent, abort stops work", (
     // The 7th address is past the first 5 accounts: listed from the newest in one page, no skipping.
     assert.equal(sharedCalls.filter(([x]) => x === "acc6").length, 1);
     assert.ok(sharedCalls.some(([x, l]) => x === "acc6" && l === incoming.PAGE_SIZE));
+  });
+
+  // Every one of the 6 addresses is far behind: the budget is taken before each fetch, so no more
+  // than REWIND_TOTAL pages are fetched in all, not 6 x 50 in parallel.
+  sharedCalls.length = 0;
+  allFar = true;
+  process.env.PAYSLIP_CACHE_DIR = mkdtempSync(path.join(tmpdir(), "payslip-allfar-"));
+  const fetchFar = globalThis.fetch;
+  let allFarSnap;
+  try {
+    globalThis.fetch = sharedFetch;
+    allFarSnap = await incoming.coveredSignatures("SharedFar".padEnd(43, "F"), T0, toTs, new Budget(2000, 60_000));
+  } finally {
+    globalThis.fetch = fetchFar;
+  }
+  test("six addresses far behind: the skip budget is spent before fetching, 50 pages in all", () => {
+    assert.equal(sharedCalls.filter(([x]) => x !== "far6").length, incoming.REWIND_TOTAL);
+    assert.equal(sharedCalls.filter(([x]) => x.startsWith("SharedFar")).length, incoming.REWIND_TOTAL - 5); // one page went to each account first
+    assert.equal(allFarSnap.truncated, true);
+    assert.ok(allFarSnap.reasons.some((r) => /newer transactions on 6 addresses/.test(r)), allFarSnap.reasons.join("; "));
   });
 }
 

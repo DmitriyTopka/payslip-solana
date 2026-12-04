@@ -58,8 +58,8 @@ async function rpc<T>(method: string, params: unknown[], ttlMs: number, budget: 
 export const REWIND_PAGE = 1000;
 export const REWIND_TOTAL = 50; // pages per statement, all addresses together (50 000 signatures)
 export const REWIND_ADDRESSES = 6; // the wallet and its first 5 token accounts
-async function rewind(addr: string, toTs: number, budget: Budget, maxPages: number): Promise<{ before?: string; pages: number; reached: boolean }> {
-  let before: string | undefined;
+async function rewind(addr: string, toTs: number, budget: Budget, maxPages: number, start?: string): Promise<{ before?: string; pages: number; reached: boolean }> {
+  let before = start;
   for (let i = 0; i < maxPages; i++) {
     const page = await rpc<SigInfo[]>("getSignaturesForAddress", [addr, { limit: REWIND_PAGE, ...(before ? { before } : {}) }], 10 * 60_000, budget, RPC_HISTORY());
     let k = -1;
@@ -178,35 +178,51 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
   const bySig = new Map<string, SigInfo>();
   let skipped = 0;
   let unreached = 0; // addresses whose newer signatures could not all be skipped
-  // A past period: skip newer signatures for the wallet and its first token accounts. Fetched in
-  // parallel, but the shared page budget is handed out in address order, so the result never
-  // depends on who answers first. Pages spent on an address that does not get through count in
-  // pagesUsed, and that address is not listed: its part of the period is unknown.
+  // A past period: skip newer signatures for the wallet and its first token accounts. The shared
+  // page budget is taken before each fetch: one page per address in parallel, then the rest one
+  // address at a time in address order, so no more than REWIND_TOTAL pages are ever fetched and
+  // the result never depends on who answers first. Pages spent on an address that does not get
+  // through count in pagesUsed, and that address is not listed: its part of the period is unknown.
   const cursors = new Map<string, string | undefined>();
   const blocked = new Set<string>();
   if (toTs < Date.now() / 1000 - 300) {
-    const targets = addrs.slice(0, REWIND_ADDRESSES);
-    const rs = await Promise.allSettled(targets.map((a) => rewind(a, toTs, budget, REWIND_TOTAL)));
-    let left = REWIND_TOTAL;
-    rs.forEach((r, j) => {
+    const targets = addrs.slice(0, Math.min(REWIND_ADDRESSES, REWIND_TOTAL));
+    let left = REWIND_TOTAL - targets.length; // the first page of each, taken before it is fetched
+    const failed = (a: string, e: unknown) => {
+      if (!(e instanceof RpcError) || a === wallet) throw e;
+      blocked.add(a);
+      skipped++;
+    };
+    const rs = await Promise.allSettled(targets.map((a) => rewind(a, toTs, budget, 1)));
+    for (let j = 0; j < targets.length; j++) {
       const a = targets[j];
+      const r = rs[j];
       if (r.status === "rejected") {
-        if (!(r.reason instanceof RpcError) || a === wallet) throw r.reason;
-        blocked.add(a);
-        skipped++;
-        return;
+        failed(a, r.reason);
+        continue;
       }
-      if (r.value.reached && r.value.pages <= left) {
-        cursors.set(a, r.value.before);
-        left -= r.value.pages;
-      } else {
-        const spent = Math.min(r.value.pages, left);
-        left -= spent;
-        pagesUsed += spent;
+      const st = { ...r.value };
+      if (!st.reached && left > 0) {
+        let more;
+        try {
+          more = await rewind(a, toTs, budget, left, st.before);
+        } catch (e) {
+          left = 0; // the call that failed may have been counted by the RPC: stop skipping
+          failed(a, e);
+          continue;
+        }
+        left -= more.pages;
+        st.pages += more.pages;
+        st.before = more.before ?? st.before;
+        st.reached = more.reached;
+      }
+      if (st.reached) cursors.set(a, st.before);
+      else {
+        pagesUsed += st.pages;
         blocked.add(a);
         unreached++;
       }
-    });
+    }
     if (blocked.size) {
       truncated = true;
       bound(null);
