@@ -1,69 +1,253 @@
-import Image from "next/image";
+"use client";
+
+import { useState } from "react";
+import type { Currency, Payslip, PayslipRow, PriceSource } from "@/lib/types";
+
+const CURRENCIES: Currency[] = ["UAH", "EUR", "NGN", "INR", "PHP"];
+const iso = (d: Date) => d.toISOString().slice(0, 10);
+
+function fmtTime(ts: number) {
+  return new Date(ts * 1000).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "UTC" }) + " UTC";
+}
+function hhmm(ts: number) {
+  return new Date(ts * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
+}
+function fmtAmount(n: number) {
+  return n.toLocaleString("en-US", { maximumSignificantDigits: n >= 1 ? 10 : 6, maximumFractionDigits: n >= 1 ? 4 : 10 });
+}
+function money(n: number | null | undefined, c: string) {
+  if (n == null) return "-";
+  return new Intl.NumberFormat("en-US", { style: "currency", currency: c, maximumFractionDigits: 2 }).format(n);
+}
+function usdPrice(n: number) {
+  return "$" + n.toLocaleString("en-US", { maximumSignificantDigits: 5 });
+}
+function gapText(gap: number) {
+  const a = Math.abs(gap);
+  if (a === 0) return "same minute as the payment";
+  const span = a < 90 ? `${a} min` : a < 2880 ? `${Math.round(a / 60)} h` : `${Math.round(a / 1440)} days`;
+  return `${span} ${gap > 0 ? "before" : "after"} the payment`;
+}
+const short = (s: string) => s.slice(0, 4) + "..." + s.slice(-4);
+
+function SourceText({ p }: { p: PriceSource }) {
+  if (p.status !== "ok" || !p.usd || p.pointTs == null) return null;
+  const where = p.route === "pool" ? `pool ${p.poolName}` : `CoinGecko (${p.coinId})`;
+  return (
+    <span>
+      {usdPrice(p.usd)} from{" "}
+      <a className="underline decoration-slate-300 underline-offset-2 hover:decoration-slate-700" href={p.link} target="_blank" rel="noreferrer">
+        {where}
+      </a>{" "}
+      at {hhmm(p.pointTs)}, {gapText(p.gapMin ?? 0)}
+    </span>
+  );
+}
+
+function Row({ r, currency }: { r: PayslipRow; currency: Currency }) {
+  return (
+    <tr className="border-t border-slate-100 align-top">
+      <td className="py-3 pr-4 whitespace-nowrap text-slate-600">
+        {fmtTime(r.time)}
+        <div>
+          <a className="text-xs text-slate-400 underline underline-offset-2 hover:text-slate-700" href={`https://solscan.io/tx/${r.signature}`} target="_blank" rel="noreferrer">
+            View payment on Solscan
+          </a>
+        </div>
+      </td>
+      <td className="py-3 pr-4">
+        <div className="font-medium text-slate-900 tabular-nums">
+          {fmtAmount(r.amount)} {r.symbol}
+        </div>
+        <div className="text-xs text-slate-500">
+          from {r.sender ? (
+            <a className="underline underline-offset-2" href={`https://solscan.io/account/${r.sender}`} target="_blank" rel="noreferrer">{short(r.sender)}</a>
+          ) : "the wallet itself"}{" "}
+          <span className="text-slate-400">({r.senderLabel})</span>
+        </div>
+      </td>
+      <td className="py-3 pr-4 text-xs text-slate-600 max-w-xs">
+        {r.status === "not_priced" ? (
+          <span className="inline-block rounded bg-amber-50 px-2 py-0.5 text-amber-800">Not priced: {r.reason}</span>
+        ) : (
+          <>
+            <SourceText p={r.price} />
+            {r.fxMarket && <div className="mt-1 text-slate-400">1 USD = {r.fxMarket.rate.toFixed(4)} {currency} on {r.fxMarket.date} (CoinGecko market)</div>}
+            {r.fxNbu && <div className="text-slate-400">1 USD = {r.fxNbu.rate.toFixed(4)} UAH (National Bank of Ukraine)</div>}
+          </>
+        )}
+      </td>
+      <td className="py-3 pr-4 text-right font-medium tabular-nums text-slate-900">{money(r.valueFiatMarket, currency)}</td>
+      {currency === "UAH" && <td className="py-3 pr-4 text-right tabular-nums text-slate-700">{money(r.valueFiatNbu, currency)}</td>}
+      <td className="py-3 text-right tabular-nums text-slate-700">
+        {money(r.realisableFiat, currency)}
+        {r.price.route === "pool" && r.realisableFiat != null && <div className="text-[11px] text-slate-400">at today&apos;s pool depth</div>}
+      </td>
+    </tr>
+  );
+}
+
+function Attribution() {
+  return (
+    <a href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer" className="text-sm text-slate-500 underline underline-offset-2 hover:text-slate-800">
+      Data by Coingecko API
+    </a>
+  );
+}
 
 export default function Home() {
+  const now = new Date();
+  const [address, setAddress] = useState("");
+  const [from, setFrom] = useState(iso(new Date(now.getTime() - 30 * 86400_000)));
+  const [to, setTo] = useState(iso(now));
+  const [currency, setCurrency] = useState<Currency>("UAH");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [data, setData] = useState<Payslip | null>(null);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setLoading(true);
+    setError(null);
+    setData(null);
+    try {
+      const q = new URLSearchParams({ address: address.trim(), from, to, currency });
+      const r = await fetch(`/api/payslip?${q}`);
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || "Something went wrong.");
+      setData(j);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const main = data?.rows.filter((r) => r.status !== "excluded") ?? [];
+  const excluded = data?.rows.filter((r) => r.status === "excluded") ?? [];
+  const cur = data?.currency ?? currency;
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+    <main className="mx-auto w-full max-w-5xl px-5 py-10 text-slate-800">
+      <header className="mb-8 flex items-end justify-between border-b border-slate-200 pb-5">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Payslip</h1>
+          <p className="mt-1 text-sm text-slate-500">Crypto payments you received, in your own currency. Every rate has a source you can check.</p>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
+        <Attribution />
+      </header>
+
+      <form onSubmit={submit} className="grid gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:grid-cols-[1fr_auto_auto_auto_auto] sm:items-end">
+        <label className="text-sm">
+          <span className="mb-1 block text-slate-600">Solana wallet address</span>
+          <input value={address} onChange={(e) => setAddress(e.target.value)} required placeholder="Paste the address that received the payments" className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm outline-none focus:border-slate-500" />
+        </label>
+        <label className="text-sm">
+          <span className="mb-1 block text-slate-600">From</span>
+          <input type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2" />
+        </label>
+        <label className="text-sm">
+          <span className="mb-1 block text-slate-600">To</span>
+          <input type="date" value={to} min={from} max={iso(now)} onChange={(e) => setTo(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2" />
+        </label>
+        <label className="text-sm">
+          <span className="mb-1 block text-slate-600">Currency</span>
+          <select value={currency} onChange={(e) => setCurrency(e.target.value as Currency)} className="rounded-lg border border-slate-300 bg-white px-3 py-2">
+            {CURRENCIES.map((c) => <option key={c}>{c}</option>)}
+          </select>
+        </label>
+        <button disabled={loading} className="rounded-lg bg-slate-900 px-5 py-2 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50">
+          {loading ? "Building..." : "Build statement"}
+        </button>
+      </form>
+
+      {loading && <p className="mt-6 text-sm text-slate-500">Reading payments from Solana and looking up prices. A long period can take a minute or two.</p>}
+      {error && <p className="mt-6 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-800">{error}</p>}
+
+      {data && (
+        <section className="mt-8">
+          <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-lg font-semibold text-slate-900">
+              Statement {data.from} to {data.to}
+            </h2>
+            <p className="font-mono text-xs text-slate-500">{data.address}</p>
+          </div>
+
+          <div className="mb-6 grid gap-3 sm:grid-cols-3">
+            <Total label="Total at market rate" value={money(data.totals.market, cur)} hint={`${data.totals.counts.ok} payments, CoinGecko USD to ${cur}`} />
+            {data.totals.nbu != null ? (
+              <Total label="Total at NBU rate" value={money(data.totals.nbu, cur)} hint="Official rate of the National Bank of Ukraine on each day" />
+            ) : (
+              <Total label="Official rate" value="-" hint={`Central bank rates are shown for UAH only. ${cur} uses the CoinGecko market rate.`} />
+            )}
+            <Total label="Realisable" value={money(data.totals.realisable, cur)} hint="What you could get by selling, given pool liquidity" />
+          </div>
+
+          {main.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">No incoming payments in this period.</p>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white px-4 shadow-sm">
+              <table className="w-full text-sm">
+                <thead className="text-left text-xs uppercase tracking-wide text-slate-400">
+                  <tr>
+                    <th className="py-3 pr-4 font-medium">Date</th>
+                    <th className="py-3 pr-4 font-medium">Received</th>
+                    <th className="py-3 pr-4 font-medium">How it was priced</th>
+                    <th className="py-3 pr-4 text-right font-medium">Market value</th>
+                    {cur === "UAH" && <th className="py-3 pr-4 text-right font-medium">At NBU rate</th>}
+                    <th className="py-3 text-right font-medium">Realisable</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {main.map((r) => <Row key={r.signature + r.mint} r={r} currency={cur} />)}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {excluded.length > 0 && (
+            <details className="mt-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm">
+              <summary className="cursor-pointer text-slate-600">Excluded (spam, dust): {excluded.length} {excluded.length === 1 ? "payment" : "payments"}, not counted in totals</summary>
+              <ul className="mt-3 divide-y divide-slate-200">
+                {excluded.map((r) => (
+                  <li key={r.signature + r.mint} className="flex flex-wrap justify-between gap-2 py-2 text-xs text-slate-500">
+                    <span>
+                      {fmtTime(r.time)}: {fmtAmount(r.amount)} {r.symbol}{" "}
+                      <a className="underline underline-offset-2" href={`https://solscan.io/tx/${r.signature}`} target="_blank" rel="noreferrer">Solscan</a>
+                    </span>
+                    <span>{r.reason}</span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+
+          {(data.scan.truncated || data.scan.rowLimitHit) && (
+            <p className="mt-4 text-xs text-amber-700">
+              This wallet is busy. Only the latest {data.scan.signaturesScanned} transactions in the period were read. Pick a shorter period for a full statement.
+            </p>
+          )}
+
+          <footer className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 text-xs text-slate-500">
+            <span>Not tax advice. Values are estimates for your own records. Generated {new Date(data.generatedAt).toUTCString()}.</span>
+            <Attribution />
+          </footer>
+        </section>
+      )}
+
+      {!data && (
+        <footer className="mt-10 text-xs text-slate-400">Not tax advice. Read-only: nothing is signed and no wallet connection is needed.</footer>
+      )}
+    </main>
+  );
+}
+
+function Total({ label, value, hint }: { label: string; value: string; hint: string }) {
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+      <div className="text-xs uppercase tracking-wide text-slate-400">{label}</div>
+      <div className="mt-1 text-xl font-semibold tabular-nums text-slate-900">{value}</div>
+      <div className="mt-1 text-xs text-slate-500">{hint}</div>
     </div>
   );
 }
