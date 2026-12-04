@@ -39,6 +39,13 @@ export default function Verify() {
   const [status, setStatus] = useState("Reading the link...");
   const [error, setError] = useState<string | null>(null);
 
+  // A new link pasted into the same tab only changes the hash: start over with it.
+  useEffect(() => {
+    const again = () => window.location.reload();
+    window.addEventListener("hashchange", again);
+    return () => window.removeEventListener("hashchange", again);
+  }, []);
+
   useEffect(() => {
     let live = true;
     (async () => {
