@@ -33,12 +33,14 @@ const short = (s: string) => s.slice(0, 4) + "..." + s.slice(-4);
 function SourceText({ p }: { p: PriceSource }) {
   if (p.status !== "ok" || !p.usd || p.pointTs == null) return null;
   const where = p.route === "pool" ? `pool ${p.poolName}` : `CoinGecko (${p.coinId})`;
+  const help = p.route === "pool" ? <Help k="pool" /> : null;
   return (
     <span>
       {usdPrice(p.usd)} from{" "}
       <a className="underline decoration-slate-300 underline-offset-2 hover:decoration-slate-700" href={p.link} target="_blank" rel="noreferrer">
         {where}
-      </a>{" "}
+      </a>
+      {help}{" "}
       at {hhmm(p.pointTs)}, {gapText(p.gapMin ?? 0)}
     </span>
   );
@@ -72,6 +74,7 @@ function Row({ r, currency }: { r: PayslipRow; currency: Currency }) {
         ) : (
           <>
             <SourceText p={r.price} />
+            {r.note && <div className="mt-1 inline-block rounded bg-slate-100 px-2 py-0.5 text-slate-600">{r.note}</div>}
             {r.fxMarket && <div className="mt-1 text-slate-400">1 USD = {r.fxMarket.rate.toFixed(4)} {currency} on {r.fxMarket.date} (CoinGecko market)</div>}
             {r.fxNbu && <div className="text-slate-400">1 USD = {r.fxNbu.rate.toFixed(4)} UAH (National Bank of Ukraine)</div>}
           </>
@@ -82,8 +85,20 @@ function Row({ r, currency }: { r: PayslipRow; currency: Currency }) {
       <td className="py-3 text-right tabular-nums text-slate-700">
         {money(r.realisableFiat, currency)}
         {r.price.route === "pool" && r.realisableFiat != null && <div className="text-[11px] text-slate-400">at today&apos;s pool depth</div>}
+        {r.status === "ok" && r.realisableFiat == null && <div className="text-[11px] text-slate-400">{r.realisableNote ?? "unknown"}</div>}
       </td>
     </tr>
+  );
+}
+
+const HELP = {"realisable": "Realisable: roughly what you would get if you sold this amount into its trading pool today. Thin pools pay less than the market price.", "nbu": "NBU rate: the official US dollar rate of the National Bank of Ukraine for the payment day (Kyiv date).", "pool": "Pool: a place on a Solana exchange where this token trades. Small tokens are priced from the last trade in their main pool.", "excluded": "Excluded: tiny amounts under one cent and tokens that look like spam (not listed on CoinGecko and barely traded). They are not counted in totals.", "market": "Market value: the token price near the payment time, converted with the CoinGecko market rate of the US dollar for that day."} as const;
+
+// Small "?" with a plain-language tooltip.
+function Help({ k }: { k: keyof typeof HELP }) {
+  return (
+    <span title={HELP[k]} aria-label={HELP[k]} className="ml-1 inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full border border-slate-300 align-middle text-[10px] font-normal normal-case text-slate-400">
+      ?
+    </span>
   );
 }
 
@@ -95,7 +110,7 @@ function Attribution() {
   );
 }
 
-export default function Statement() {
+export default function Statement({ demoWallet }: { demoWallet?: string | null }) {
   const [address, setAddress] = useState("");
   // Rendered at request time (see page.tsx Suspense), so the clock is fresh.
   const [today] = useState(() => iso(new Date()));
@@ -160,6 +175,11 @@ export default function Statement() {
         <button disabled={loading} className="rounded-lg bg-slate-900 px-5 py-2 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50">
           {loading ? "Building..." : "Build statement"}
         </button>
+        {demoWallet && (
+          <button type="button" onClick={() => setAddress(demoWallet)} className="text-left text-sm text-slate-500 underline underline-offset-2 hover:text-slate-800 sm:col-span-5">
+            Try a demo wallet
+          </button>
+        )}
       </form>
 
       {loading && <p className="mt-6 text-sm text-slate-500">Reading payments from Solana and looking up prices. A long period can take a minute or two.</p>}
@@ -175,13 +195,13 @@ export default function Statement() {
           </div>
 
           <div className="mb-6 grid gap-3 sm:grid-cols-3">
-            <Total label="Total at market rate" value={money(data.totals.market, cur)} hint={`${data.totals.counts.ok} payments, CoinGecko USD to ${cur}`} />
+            <Total label="Total at market rate" help="market" value={money(data.totals.market, cur)} hint={`${data.totals.counts.ok} payments, CoinGecko USD to ${cur}`} />
             {data.totals.nbu != null ? (
-              <Total label="Total at NBU rate" value={money(data.totals.nbu, cur)} hint="Official rate of the National Bank of Ukraine on each day" />
+              <Total label="Total at NBU rate" help="nbu" value={money(data.totals.nbu, cur)} hint={data.totals.nbuIncomplete ? "Incomplete: the NBU rate was missing for some days, those payments are not in this total" : "Official rate of the National Bank of Ukraine on each day"} />
             ) : (
               <Total label="Official rate" value="-" hint={`Central bank rates are shown for UAH only. ${cur} uses the CoinGecko market rate.`} />
             )}
-            <Total label="Realisable" value={money(data.totals.realisable, cur)} hint="What you could get by selling, given pool liquidity" />
+            <Total label="Realisable" help="realisable" value={money(data.totals.realisable, cur)} hint={data.totals.realisableIncomplete ? "Incomplete: some pools are empty now, those payments are not in this total" : "What you could get by selling, given pool liquidity"} />
           </div>
 
           {main.length === 0 ? (
@@ -194,9 +214,9 @@ export default function Statement() {
                     <th className="py-3 pr-4 font-medium">Date</th>
                     <th className="py-3 pr-4 font-medium">Received</th>
                     <th className="py-3 pr-4 font-medium">How it was priced</th>
-                    <th className="py-3 pr-4 text-right font-medium">Market value</th>
-                    {cur === "UAH" && <th className="py-3 pr-4 text-right font-medium">At NBU rate</th>}
-                    <th className="py-3 text-right font-medium">Realisable</th>
+                    <th className="py-3 pr-4 text-right font-medium">Market value<Help k="market" /></th>
+                    {cur === "UAH" && <th className="py-3 pr-4 text-right font-medium">At NBU rate<Help k="nbu" /></th>}
+                    <th className="py-3 text-right font-medium">Realisable<Help k="realisable" /></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -208,7 +228,7 @@ export default function Statement() {
 
           {excluded.length > 0 && (
             <details className="mt-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm">
-              <summary className="cursor-pointer text-slate-600">Excluded (spam, dust): {excluded.length} {excluded.length === 1 ? "payment" : "payments"}, not counted in totals</summary>
+              <summary className="cursor-pointer text-slate-600">Excluded (spam, dust): {excluded.length} {excluded.length === 1 ? "payment" : "payments"}, not counted in totals<Help k="excluded" /></summary>
               <ul className="mt-3 divide-y divide-slate-200">
                 {excluded.map((r) => (
                   <li key={r.signature + r.mint} className="flex flex-wrap justify-between gap-2 py-2 text-xs text-slate-500">
@@ -229,6 +249,17 @@ export default function Statement() {
             </p>
           )}
 
+          {data.attribution.endpoints.length > 0 && (
+            <div className="mt-6 rounded-xl border border-slate-200 bg-white p-4 text-xs text-slate-500">
+              <div className="mb-2 font-medium text-slate-700">Data sources used for this statement</div>
+              <ul className="space-y-1 font-mono">
+                {data.attribution.endpoints.map((e) => <li key={e}>CoinGecko API {e}</li>)}
+                <li>Solana RPC getSignaturesForAddress, getTransaction, getTokenAccountsByOwner</li>
+                {cur === "UAH" && <li>National Bank of Ukraine NBUStatService exchange</li>}
+              </ul>
+            </div>
+          )}
+
           <footer className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 text-xs text-slate-500">
             <span>Not tax advice. Values are estimates for your own records. Generated {new Date(data.generatedAt).toUTCString()}.</span>
             <Attribution />
@@ -243,10 +274,10 @@ export default function Statement() {
   );
 }
 
-function Total({ label, value, hint }: { label: string; value: string; hint: string }) {
+function Total({ label, value, hint, help }: { label: string; value: string; hint: string; help?: keyof typeof HELP }) {
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-      <div className="text-xs uppercase tracking-wide text-slate-400">{label}</div>
+      <div className="text-xs uppercase tracking-wide text-slate-400">{label}{help && <Help k={help} />}</div>
       <div className="mt-1 text-xl font-semibold tabular-nums text-slate-900">{value}</div>
       <div className="mt-1 text-xs text-slate-500">{hint}</div>
     </div>
