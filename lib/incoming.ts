@@ -76,7 +76,7 @@ export async function fetchIncoming(wallet: string, fromTs: number, toTs: number
     }
   };
   await Promise.all([worker(), worker(), worker(), worker()]);
-  parent.check(); // client gone: stop here
+  if (parent.signal?.aborted) throw new BudgetError("aborted"); // client gone: stop here
   out.sort((a, b) => a.time - b.time);
   return { transfers: out, signaturesScanned: read, truncated };
 }
