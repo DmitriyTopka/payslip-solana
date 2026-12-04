@@ -321,7 +321,7 @@ export default function Statement({ demoWallet }: { demoWallet?: string | null }
       )}
 
       {!data && (
-        <footer className="mt-10 text-xs text-slate-400">Not tax advice. Read-only: nothing is signed and no wallet connection is needed.</footer>
+        <footer className="mt-10 text-xs text-slate-400">Not tax advice. Building a statement is read-only and needs no wallet. Signing it afterwards is optional and sends no transaction.</footer>
       )}
     </main>
   );

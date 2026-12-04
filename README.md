@@ -69,7 +69,7 @@ Every statement lists the endpoints it used under the table, and each row links 
 ## Known limits
 
 - Not tax advice. Values are estimates for your own records.
-- It does not prove where the money came from. A sender address is not a person.
+- It does not show where the money came from. A sender address is not a person.
 - Only UAH has an official central bank rate (NBU). Other currencies use the CoinGecko market rate, and the screen says so.
 - One statement covers the newest 300 transactions of the period, reading at most 40 pages of signatures (wallet first, then token accounts, stablecoins and larger balances first). USDC, USDT and SOL are priced in one batch for the whole period; other tokens are limited to 60 payments per statement. The screen always shows which dates the statement actually covers.
 - History comes from the public mainnet-beta RPC (about 40 calls per 10 seconds). Measured on 04.12 with an empty cache: a wallet with 197 transactions in two weeks took about 7 minutes (about a minute to list them, the rest to read them one by one, slowed by rate limits). The page shows how far it got and keeps asking; repeats come from cache in under a second. A private RPC (`SOLANA_RPC_HISTORY`, `SOLANA_RPC_TX`) removes most of that wait. If the history source is not archival, or it stops early, the statement says from which date history is missing.
