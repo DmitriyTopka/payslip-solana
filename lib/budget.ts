@@ -30,13 +30,12 @@ export class Budget {
   }
   // A narrower budget (own deadline) that also counts against this one.
   child(maxCalls: number, deadlineMs: number): Budget {
-    const parent = this;
     const c = new Budget(maxCalls, deadlineMs, this.signal);
     const own = c.spend.bind(c);
     c.spend = () => {
-      parent.check();
+      this.check();
       own();
-      parent.calls++;
+      this.calls++;
     };
     return c;
   }
