@@ -24,7 +24,7 @@ npm install
 npm run dev                  # open http://localhost:3000
 ```
 
-Or the production build: `npm run build && npm start`, same address. Run on a laptop, every request counts as one local client; the API also answers plain curl:
+Or the production build: `npm run build && npm start`, same address. The copied `.env.local` sets `PAYSLIP_LOCAL=1`, so on your own machine every request counts as one local client (only for running on your own machine; a public server without it refuses requests that carry no trusted client header). The API also answers plain curl:
 
 ```bash
 curl "http://localhost:3000/api/invoice?currency=UAH"
@@ -48,6 +48,8 @@ Variables in `.env.example`, all optional:
 | `SOLANA_RPC_HISTORY_ARCHIVAL` | `1` if the history RPC keeps full history. Only then an empty page counts as the real start of a wallet's history. Default: on for mainnet-beta and Helius, off for anything else. |
 | `SOLANA_RPC_TX` | RPC for transactions older than what `SOLANA_RPC` keeps. Default: Helius with a key, otherwise `https://api.mainnet-beta.solana.com`. |
 | `DEMO_WALLET` | Address behind the "Try a demo wallet" link. Hidden when empty. |
+| `PAYSLIP_LOCAL` | `1` only for running on your own machine: without a trusted client header every request counts as one local client. Without it, `npm start` refuses such requests. |
+| `TRUST_PROXY` | `1` behind your own proxy that sets `x-real-ip`. On Vercel the platform header is used and this is not needed. |
 
 API responses are cached in memory and in `.cache/`. A repeated statement reuses them: past prices and transactions never change, so they are not fetched again. Prices from the last hour, today's rates and the list of transactions for a period that ends today are refreshed after 5 to 10 minutes.
 

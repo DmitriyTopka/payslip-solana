@@ -1086,25 +1086,31 @@ test("request budget: child calls count against the parent, abort stops work", (
   const { tmpdir } = await import("node:os");
   const path = await import("node:path");
   const realFetch = globalThis.fetch;
-  const env = { VERCEL: process.env.VERCEL, NODE_ENV: process.env.NODE_ENV };
-  const ipOf = (headers, vercel, nodeEnv = "production") => {
-    if (vercel) process.env.VERCEL = "1";
-    else delete process.env.VERCEL;
-    process.env.NODE_ENV = nodeEnv;
+  const KEYS = ["VERCEL", "NODE_ENV", "PAYSLIP_LOCAL", "TRUST_PROXY"];
+  const ipOf = (headers, vars) => {
+    const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
+    for (const k of KEYS) delete process.env[k];
+    Object.assign(process.env, { NODE_ENV: "production", ...vars });
     try {
       return clientIp(new Request("http://localhost:3000/api/payslip", { headers }));
     } finally {
-      if (env.VERCEL === undefined) delete process.env.VERCEL;
-      else process.env.VERCEL = env.VERCEL;
-      process.env.NODE_ENV = env.NODE_ENV;
+      for (const k of KEYS) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
     }
   };
-  test("npm start on a laptop (production, no platform headers) is one local client; only on Vercel a missing header is refused", () => {
-    assert.equal(ipOf({}, false), "local");
-    assert.equal(ipOf({}, false, "development"), "local");
-    assert.equal(ipOf({}, true), null);
-    assert.equal(ipOf({ "x-real-ip": "10.0.0.7" }, true), "10.0.0.7");
-    assert.equal(ipOf({ "x-forwarded-for": "6.6.6.6" }, true), null); // client-controlled header is ignored
+  test("client: production fails closed; 'local' only with PAYSLIP_LOCAL=1 or outside production; proxy headers only where trusted", () => {
+    assert.equal(ipOf({}, {}), null); // npm start on a public server without a trusted header
+    assert.equal(ipOf({}, { PAYSLIP_LOCAL: "1" }), "local"); // as .env.example sets it
+    assert.equal(ipOf({}, { NODE_ENV: "development" }), "local");
+    assert.equal(ipOf({ "x-real-ip": "10.0.0.7" }, {}), null); // not trusted without TRUST_PROXY or Vercel
+    assert.equal(ipOf({ "x-real-ip": "10.0.0.7" }, { PAYSLIP_LOCAL: "1" }), "local");
+    assert.equal(ipOf({ "x-real-ip": "10.0.0.7" }, { TRUST_PROXY: "1" }), "10.0.0.7");
+    assert.equal(ipOf({ "x-vercel-forwarded-for": "10.0.0.8" }, {}), null); // only on Vercel
+    assert.equal(ipOf({ "x-vercel-forwarded-for": "10.0.0.8, 1.1.1.1" }, { VERCEL: "1" }), "10.0.0.8");
+    assert.equal(ipOf({ "x-real-ip": "10.0.0.9" }, { VERCEL: "1" }), "10.0.0.9");
+    assert.equal(ipOf({ "x-forwarded-for": "6.6.6.6" }, { VERCEL: "1" }), null); // client-controlled, never read
   });
 
   test("Helius rate adapts: 8 per second, halves on a 429, back up after runs of successes", () => {
@@ -1124,6 +1130,7 @@ test("request budget: child calls count against the parent, abort stops work", (
   // Batched reads on Helius: 23 transactions in 3 requests, each cached as if read alone.
   const fakeKey = "11111111-2222-3333-4444-555555555555";
   process.env.HELIUS_API_KEY = fakeKey;
+  process.env.HELIUS_BATCH = "1";
   process.env.PAYSLIP_CACHE_DIR = mkdtempSync(path.join(tmpdir(), "payslip-batch-"));
   const T0 = Date.UTC(2025, 10, 20) / 1000;
   const bodies = [];
@@ -1147,8 +1154,9 @@ test("request budget: child calls count against the parent, abort stops work", (
   } finally {
     globalThis.fetch = realFetch;
     delete process.env.HELIUS_API_KEY;
+    delete process.env.HELIUS_BATCH;
   }
-  test("Helius: getTransaction goes in batches of 10, one bad item is one unreadable transaction, and the single-read cache is shared", () => {
+  test("Helius (HELIUS_BATCH=1): getTransaction goes in batches of 10, one bad item is one unreadable transaction, and the single-read cache is shared", () => {
     const batches = bodies.filter(Array.isArray);
     assert.deepEqual(batches.map((b) => b.length).sort((a, b) => b - a), [10, 10, 3]);
     assert.equal(bodies.filter((b) => !Array.isArray(b) && b.method === "getTransaction").length, 0);
@@ -1187,7 +1195,7 @@ test("request budget: child calls count against the parent, abort stops work", (
     }
   };
   const past = await listPast("a", newer);
-  const far = await listPast("b", incoming.REWIND_PAGES * incoming.REWIND_PAGE + 10);
+  const far = await listPast("b", incoming.REWIND_TOTAL * incoming.REWIND_PAGE + 10);
   test("a past period behind 2500 newer transactions is found; newer ones do not count towards the cap", () => {
     assert.deepEqual(past.snap.sigs.map((x) => x.signature), ["in:0", "in:1", "in:2", "in:3", "in:4"]);
     assert.equal(past.snap.truncated, false);
@@ -1199,7 +1207,49 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(far.snap.truncated, true);
     assert.equal(far.snap.listedFrom, null);
     assert.ok(far.snap.reasons.some((r) => /More than 50,000 newer transactions on one address: this period could not be reached/.test(r)), far.snap.reasons.join("; "));
-    assert.equal(far.calls.length, incoming.REWIND_PAGES);
+    assert.equal(far.calls.length, incoming.REWIND_TOTAL);
+  });
+
+  // The skip budget is shared by the whole statement, in address order, and only the wallet and
+  // its first 5 token accounts are skipped. Wallet: 30 pages newer; first account: 30 pages too.
+  const accts = Array.from({ length: 7 }, (_, i) => ({ pubkey: `acc${i}`, account: { data: { parsed: { info: { mint: "M", tokenAmount: { uiAmountString: String(100 - i) } } } } } }));
+  const newerOf = (addr) => (addr === "acc0" || addr.startsWith("Shared") ? 30_000 : addr === "acc6" ? 500 : 0);
+  const sharedCalls = [];
+  process.env.PAYSLIP_CACHE_DIR = mkdtempSync(path.join(tmpdir(), "payslip-shared-"));
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    const json = (x) => new Response(JSON.stringify({ result: x }), { status: 200 });
+    if (body.method === "getTokenAccountsByOwner") return json({ value: body.params[1].programId.startsWith("Tokenkeg") ? accts : [] });
+    const [addr, opt] = body.params;
+    sharedCalls.push([addr, opt.limit]);
+    const n = newerOf(addr);
+    const tag = addr.slice(0, 6);
+    const at = (i) => (i < n ? { signature: `${tag}:${i}`, blockTime: toTs + 100000 - i, err: null } : i < n + 2 ? { signature: `${tag}:${i}`, blockTime: toTs - 10 - i + n, err: null } : i === n + 2 ? { signature: `${tag}:${i}`, blockTime: T0 - 10, err: null } : null);
+    const start = opt.before ? Number(opt.before.split(":")[1]) + 1 : 0;
+    const out = [];
+    for (let i = start; i < start + opt.limit; i++) {
+      const x = at(i);
+      if (!x) break;
+      out.push(x);
+    }
+    return json(out);
+  };
+  let shared;
+  try {
+    shared = await incoming.coveredSignatures("Shared".padEnd(43, "S"), T0, toTs, new Budget(2000, 60_000));
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  test("skipping newer transactions has one budget per statement: the wallet takes 30 pages, the next account cannot get through, and is marked", () => {
+    const rewinds = (a) => sharedCalls.filter(([x, l]) => x === a && l === 1000).length;
+    assert.equal(rewinds("Shared".padEnd(43, "S")), 31); // 30 pages of newer ones, then the page that reaches the period
+    assert.equal(shared.truncated, true);
+    assert.equal(shared.listedFrom, null);
+    assert.ok(shared.reasons.some((r) => /this period could not be reached/.test(r)), shared.reasons.join("; "));
+    assert.ok(shared.sigs.some((x) => x.signature.startsWith("Shared")), "the wallet's own part of the period is listed");
+    assert.ok(!shared.sigs.some((x) => x.signature.startsWith("acc0")), "the blocked account is not listed");
+    assert.equal(rewinds("acc6"), 0); // the 7th address is past the first 5 accounts: listed from the newest, no skipping
+    assert.ok(sharedCalls.some(([x, l]) => x === "acc6" && l === 100));
   });
 }
 

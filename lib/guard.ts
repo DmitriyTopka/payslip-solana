@@ -23,14 +23,18 @@ export function allow(ip: string) {
   if (hits.size > 5000) for (const [k, v] of hits) if (!v.some((t) => now - t < WINDOW_MS)) hits.delete(k);
   return true;
 }
-// Platform-set headers only; the left X-Forwarded-For entry is client-controlled.
-// Without them the app runs on its own (npm run dev, or npm run build && npm start on a laptop):
-// every request counts as one client, "local". Only on Vercel, where the platform always sets
-// the header, a request without it is refused.
+// Who the client is, for the limits. Proxy headers are trusted only where a proxy sets them:
+// x-vercel-forwarded-for on Vercel, x-real-ip on Vercel or with TRUST_PROXY=1. X-Forwarded-For
+// is client-controlled and never read. Without a trusted header, production fails closed; every
+// request counts as one client "local" only in development or with PAYSLIP_LOCAL=1 (running on
+// your own machine, as .env.example sets it).
 export function clientIp(req: Request): string | null {
-  const ip = req.headers.get("x-vercel-forwarded-for")?.split(",")[0].trim() || req.headers.get("x-real-ip")?.trim();
+  const vercel = Boolean(process.env.VERCEL);
+  const trustProxy = vercel || process.env.TRUST_PROXY === "1";
+  const ip = (vercel ? req.headers.get("x-vercel-forwarded-for")?.split(",")[0].trim() : "") || (trustProxy ? req.headers.get("x-real-ip")?.trim() : "");
   if (ip) return ip;
-  return process.env.VERCEL ? null : "local";
+  if (process.env.PAYSLIP_LOCAL === "1" || process.env.NODE_ENV !== "production") return "local";
+  return null;
 }
 
 // Global cap on statements built at the same time: at most 3, counting both requests in

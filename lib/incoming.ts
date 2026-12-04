@@ -49,33 +49,31 @@ async function rpc<T>(method: string, params: unknown[], ttlMs: number, budget: 
 }
 
 // For a past period: signatures newer than its end are skipped first, 1000 per call, without
-// counting towards MAX_TX or the page caps, so coverage starts at the end of the period, not
-// today. Returns the cursor (the last newer signature), or unreached after REWIND_PAGES calls.
+// counting towards MAX_TX, so coverage starts at the end of the period, not today. Only the
+// wallet and its first REWIND_ADDRESSES - 1 token accounts are skipped this way, and the
+// REWIND_TOTAL pages are shared by all of them in address order (see coveredSignatures).
+// Returns the cursor (the last newer signature) and the pages it took, or reached=false.
 export const REWIND_PAGE = 1000;
-export const REWIND_PAGES = 50; // up to 50 000 newer signatures per address
-async function rewind(addr: string, toTs: number, budget: Budget): Promise<{ before?: string; unreached: boolean }> {
+export const REWIND_TOTAL = 50; // pages per statement, all addresses together (50 000 signatures)
+export const REWIND_ADDRESSES = 6; // the wallet and its first 5 token accounts
+async function rewind(addr: string, toTs: number, budget: Budget, maxPages: number): Promise<{ before?: string; pages: number; reached: boolean }> {
   let before: string | undefined;
-  for (let i = 0; i < REWIND_PAGES; i++) {
+  for (let i = 0; i < maxPages; i++) {
     const page = await rpc<SigInfo[]>("getSignaturesForAddress", [addr, { limit: REWIND_PAGE, ...(before ? { before } : {}) }], 10 * 60_000, budget, RPC_HISTORY());
     let k = -1;
     while (k + 1 < page.length && (page[k + 1].blockTime == null || page[k + 1].blockTime! > toTs)) k++;
     if (k >= 0) before = page[k].signature;
-    if (k < page.length - 1 || !page.length) return { before, unreached: false };
+    if (k < page.length - 1 || !page.length) return { before, pages: i + 1, reached: true };
   }
-  return { before, unreached: true };
+  return { before, pages: maxPages, reached: false };
 }
 
 // Pages of signatures of one address, newest first, fetched until the answer is known
 // (an empty page, a signature older than the period, MAX_TX collected) or maxPages.
 // Which of these pages count is decided later by replay(), in a fixed address order.
-async function pagesOf(addr: string, fromTs: number, toTs: number, budget: Budget, maxPages: number): Promise<{ pages: SigInfo[][]; unreached: boolean }> {
+async function pagesOf(addr: string, fromTs: number, toTs: number, budget: Budget, maxPages: number, start?: string): Promise<{ pages: SigInfo[][]; unreached: boolean }> {
   const pages: SigInfo[][] = [];
-  let before: string | undefined;
-  if (toTs < Date.now() / 1000 - 300) {
-    const r = await rewind(addr, toTs, budget);
-    if (r.unreached) return { pages, unreached: true };
-    before = r.before;
-  }
+  let before = start;
   let inPeriod = 0;
   while (pages.length < maxPages && inPeriod < MAX_TX) {
     const page = await rpc<SigInfo[]>(
@@ -176,7 +174,41 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
   let capped = false; // the page cap, not the data, ended the listing
   const bySig = new Map<string, SigInfo>();
   let skipped = 0;
-  let unreached = 0; // addresses with more than REWIND_PAGES pages of newer signatures
+  let unreached = 0; // addresses whose newer signatures could not all be skipped
+  // A past period: skip newer signatures for the wallet and its first token accounts. Fetched in
+  // parallel, but the shared page budget is handed out in address order, so the result never
+  // depends on who answers first. Pages spent on an address that does not get through count in
+  // pagesUsed, and that address is not listed: its part of the period is unknown.
+  const cursors = new Map<string, string | undefined>();
+  const blocked = new Set<string>();
+  if (toTs < Date.now() / 1000 - 300) {
+    const targets = addrs.slice(0, REWIND_ADDRESSES);
+    const rs = await Promise.allSettled(targets.map((a) => rewind(a, toTs, budget, REWIND_TOTAL)));
+    let left = REWIND_TOTAL;
+    rs.forEach((r, j) => {
+      const a = targets[j];
+      if (r.status === "rejected") {
+        if (!(r.reason instanceof RpcError) || a === wallet) throw r.reason;
+        blocked.add(a);
+        skipped++;
+        return;
+      }
+      if (r.value.reached && r.value.pages <= left) {
+        cursors.set(a, r.value.before);
+        left -= r.value.pages;
+      } else {
+        const spent = Math.min(r.value.pages, left);
+        left -= spent;
+        pagesUsed += spent;
+        blocked.add(a);
+        unreached++;
+      }
+    });
+    if (blocked.size) {
+      truncated = true;
+      bound(null);
+    }
+  }
   let historyFrom: number | null = null; // latest "history starts here" among incomplete addresses
   // Addresses are fetched LIST_PARALLEL at a time (a mainnet-beta page takes about 6 s), but the
   // MAX_TOTAL_PAGES pages are handed out in address order, as if read one by one: who answers
@@ -193,7 +225,9 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
     const batch = addrs.slice(i, i + Math.min(LIST_PARALLEL, left));
     i += batch.length;
     const maxPages = Math.min(MAX_PAGES, left);
-    const results = await Promise.allSettled(batch.map((a) => pagesOf(a, fromTs, toTs, budget, maxPages)));
+    const results = await Promise.allSettled(
+      batch.map((a) => (blocked.has(a) ? Promise.resolve({ pages: [], unreached: true }) : pagesOf(a, fromTs, toTs, budget, maxPages, cursors.get(a)))),
+    );
     results.forEach((r, j) => {
       if (r.status === "rejected") {
         if (!(r.reason instanceof RpcError) || batch[j] === wallet) throw r.reason;
@@ -202,12 +236,7 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
         bound(null);
         return;
       }
-      if (r.value.unreached) {
-        unreached++;
-        truncated = true;
-        bound(null);
-        return;
-      }
+      if (r.value.unreached) return; // counted when the newer signatures were skipped
       const allowed = Math.min(MAX_PAGES, MAX_TOTAL_PAGES - pagesUsed);
       const { sigs, complete, oldestSeen, used, atMax, undated, sourceEnd } = replay(r.value.pages, allowed, fromTs, toTs, HISTORY_ARCHIVAL());
       pagesUsed += used;
@@ -225,7 +254,7 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
     });
   }
   if (historyFrom != null) reasons.push(`History before ${ddmm(historyFrom)} is not available from this data source`);
-  if (unreached) reasons.push(`More than ${(REWIND_PAGES * REWIND_PAGE).toLocaleString("en-US")} newer transactions on ${unreached === 1 ? "one address" : `${unreached} addresses`}: this period could not be reached`);
+  if (unreached) reasons.push(`More than ${(REWIND_TOTAL * REWIND_PAGE).toLocaleString("en-US")} newer transactions on ${unreached === 1 ? "one address" : `${unreached} addresses`}: this period could not be reached`);
   if (skipped) reasons.push(`${skipped} token ${skipped === 1 ? "account" : "accounts"} could not be read`);
   if (capped) reasons.push("Too many token accounts to read in one statement");
   const sorted = [...bySig.values()].sort((x, y) => (y.blockTime ?? 0) - (x.blockTime ?? 0) || (x.signature < y.signature ? -1 : 1));
@@ -370,8 +399,10 @@ function readTransactions(owner: JobOwner, key: string, wallet: string, snap: Sn
     };
     const txParams = (signature: string) => [signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: "finalized" }];
     const ttlOf = (s: { blockTime: number }) => (s.blockTime > Date.now() / 1000 - 300 ? 60_000 : FOREVER); // a fresh one may not be final yet
-    if (RPC() === HELIUS() && RPC_TX() === RPC()) {
-      // Helius takes getTransaction in batches: 10 per request, one rate token per request.
+    if (process.env.HELIUS_BATCH === "1" && RPC() === HELIUS() && RPC_TX() === RPC()) {
+      // Helius takes getTransaction in batches of 10 per request. Off by default: measured on
+      // 04.12 on the free plan, a statement of 276 transactions got 456 answers 429 out of 484
+      // batch requests, so single calls with the adaptive rate are faster.
       const chunks: (typeof snap.sigs)[] = [];
       for (let i = 0; i < snap.sigs.length; i += TX_BATCH) chunks.push(snap.sigs.slice(i, i + TX_BATCH));
       await runWorkers(chunks, BATCH_WORKERS, signal, async (chunk, workerSignal) => {
