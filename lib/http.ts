@@ -161,34 +161,67 @@ function release(host: string, outcome: "ok" | "limited" | "other") {
 const DEBUG = process.env.PAYSLIP_DEBUG_HTTP === "1";
 
 const inflight = new Map<string, Promise<unknown>>();
+export const inflightCount = () => inflight.size;
+// A shared call stops retrying after this long, whoever asked for it.
+const SHARED_DEADLINE_MS = 60_000;
 
 // The cache key never includes headers, so API keys stay out of it.
-// Identical calls in flight at the same time share one request.
+// Identical calls in flight at the same time share one request. The shared request belongs to
+// nobody: it has no caller's signal or budget and its own timeout, so one caller giving up
+// does not fail the others. Each caller pays one call from its own budget and waits for the
+// shared answer only as long as its own deadline and signal allow.
 export async function cachedJson<T = unknown>(url: string, opts: Opts): Promise<T> {
   const k = keyOf(url, opts.body);
   const hit = await readCache(k, opts.ttlMs);
   if (hit) return hit.data as T;
-  const running = inflight.get(k);
-  if (running) return running as Promise<T>;
-  const p = fetchJson<T>(url, k, opts);
-  inflight.set(k, p);
-  try {
-    return await p;
-  } finally {
-    inflight.delete(k);
+  const budget = opts.budget;
+  budget?.spend(); // every caller, first or joining, pays for the call
+  let shared = inflight.get(k) as Promise<T> | undefined;
+  if (!shared) {
+    const p = fetchJson<T>(url, k, opts);
+    shared = p;
+    inflight.set(k, p);
+    const drop = () => {
+      if (inflight.get(k) === p) inflight.delete(k);
+    };
+    p.then(drop, drop);
   }
+  if (!budget) return shared;
+  return waitFor(shared, budget);
+}
+
+// The shared promise raced against one caller's deadline and abort signal.
+function waitFor<T>(shared: Promise<T>, budget: Budget): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    if (budget.signal?.aborted) return reject(new BudgetError("aborted"));
+    const onAbort = () => finish(() => reject(new BudgetError("aborted")));
+    const timer = setTimeout(() => finish(() => reject(new BudgetError("deadline"))), Math.max(0, budget.remainingMs()));
+    let done = false;
+    const finish = (f: () => void) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      budget.signal?.removeEventListener("abort", onAbort);
+      f();
+    };
+    budget.signal?.addEventListener("abort", onAbort, { once: true });
+    shared.then(
+      (v) => finish(() => resolve(v)),
+      (e) => finish(() => reject(e)),
+    );
+  });
 }
 
 async function fetchJson<T>(url: string, k: string, opts: Opts): Promise<T> {
   const host = new URL(url).host;
-  const budget = opts.budget;
+  const started = Date.now();
+  const left = () => SHARED_DEADLINE_MS - (Date.now() - started);
   for (let i = 0; i < 6; i++) {
-    budget?.spend(); // counts retries too; no new call after the deadline
     await acquire(host);
     let outcome: "ok" | "limited" | "other" = "other";
     try {
       await pace(host);
-      // A started call is allowed to finish (up to 10 s) even past the deadline: its answer is cached for the retry.
+      // A started call finishes (up to 10 s) even after its callers gave up: the answer is cached for the retry.
       const timeout = AbortSignal.timeout(CALL_TIMEOUT_MS);
       let r: Response;
       try {
@@ -197,12 +230,11 @@ async function fetchJson<T>(url: string, k: string, opts: Opts): Promise<T> {
           headers: { accept: "application/json", ...(opts.body ? { "content-type": "application/json" } : {}), ...opts.headers },
           body: opts.body,
           cache: "no-store",
-          signal: budget?.signal ? AbortSignal.any([budget.signal, timeout]) : timeout,
+          signal: timeout,
         });
       } catch {
-        if (budget?.signal?.aborted) throw new BudgetError("aborted");
         if (DEBUG) console.log(`http ${sourceLabel(url)} timeout`);
-        if (!budget || budget.remainingMs() > 2000) {
+        if (left() > 2000) {
           await sleep(1000 * (i + 1));
           continue;
         }
@@ -213,8 +245,8 @@ async function fetchJson<T>(url: string, k: string, opts: Opts): Promise<T> {
         if (DEBUG) console.log(`http ${sourceLabel(url)} ${r.status}`);
         const ra = Number(r.headers.get("retry-after"));
         const wait = Math.min(ra > 0 ? ra * 1000 : 2000 * (i + 1), 15000);
-        // Never sleep past the deadline: report the source as unavailable instead.
-        if (budget && wait >= budget.remainingMs() - 500) throw new HttpError(r.status === 413 ? 429 : r.status, url);
+        // Never sleep past the shared deadline: report the source as unavailable instead.
+        if (wait >= left() - 500) throw new HttpError(r.status === 413 ? 429 : r.status, url);
         await sleep(wait);
         continue;
       }
