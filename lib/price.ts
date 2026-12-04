@@ -2,6 +2,7 @@
 import type { Budget } from "./budget";
 import { cg, cgPath, onchain, onchainPath } from "./coingecko";
 import { historyFromCandles, type PoolHistory } from "./spam";
+import { isStable } from "./stables";
 import { FOREVER } from "./http";
 import type { PriceSource, TokenMeta } from "./types";
 
@@ -90,15 +91,13 @@ export async function poolHistory(token: TokenInfo, ts: number, budget: Budget, 
   const pool = token.pools.find((p) => p.attributes.address === poolAddress) ?? token.pools[0];
   if (!pool) return null;
   const isBase = pool.relationships.base_token.data.id === `solana_${token.meta.mint}`;
-  const hourEnd = Math.floor(ts / 3600) * 3600 + 3600;
+  const hourEnd = Math.floor(ts / 3600) * 3600; // only candles closed before the payment hour
   const q = `/networks/solana/pools/${pool.attributes.address}/ohlcv/hour?aggregate=1&before_timestamp=${hourEnd}&limit=25&currency=usd&token=${isBase ? "base" : "quote"}`;
   const isPast = hourEnd * 1000 < Date.now() - HOUR;
   const o = await onchain<GtOhlcv>(q, isPast ? FOREVER : 5 * 60_000, budget);
   return historyFromCandles(o?.data?.attributes?.ohlcv_list ?? [], ts);
 }
 
-// Stablecoins: the CoinGecko coin price is enough.
-const STABLES = new Set(["EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"]);
 export const MAX_POOLS_TRIED = 3;
 
 // Minute candles of up to 3 pools (most liquid today first: it may not have existed back then),
@@ -106,7 +105,7 @@ export const MAX_POOLS_TRIED = 3;
 // Fetch errors propagate: the caller shows "price source unavailable", not a guess.
 export async function priceUsdAt(token: TokenInfo, ts: number, budget: Budget): Promise<PriceSource> {
   const { meta, pools } = token;
-  if (meta.coinId && STABLES.has(meta.mint)) {
+  if (meta.coinId && isStable(meta.mint)) {
     const p = await coinRoute(meta.coinId, ts, budget);
     if (p && p.usd) return checkGap(p);
   }
@@ -122,4 +121,37 @@ export async function priceUsdAt(token: TokenInfo, ts: number, budget: Budget): 
   }
   if (last) return { ...last, status: "not_priced", usd: undefined, reason: last.reason ?? "No trades near the payment time" };
   return { status: "not_priced", reason: "No CoinGecko price and no trading pool found" };
+}
+
+// Stablecoins: one market_chart/range call per 89 days of the period (hourly points), shared by all rows.
+export type Series = { coinId: string; points: number[][]; endpoints: string[] };
+const CHUNK_S = 89 * 86400;
+
+export async function stableSeries(coinId: string, fromTs: number, toTs: number, budget: Budget): Promise<Series> {
+  const points: number[][] = [];
+  const endpoints: string[] = [];
+  for (let start = fromTs; start <= toTs; start += CHUNK_S) {
+    const end = Math.min(start + CHUNK_S, toTs);
+    const q = `/coins/${coinId}/market_chart/range?vs_currency=usd&from=${start - 3600}&to=${end + 3600}`;
+    const isPast = (end + 3600) * 1000 < Date.now() - HOUR;
+    const r = await cg<Chart>(q, isPast ? FOREVER : 5 * 60_000, budget);
+    for (const [t, v] of r.prices ?? []) points.push([Math.round(t / 1000), v]);
+    endpoints.push(cgPath(q));
+  }
+  return { coinId, points, endpoints };
+}
+
+export function priceFromSeries(s: Series, ts: number): PriceSource {
+  if (!s.points.length) return { status: "not_priced", reason: "No CoinGecko price for this period" };
+  const best = nearest(s.points, ts);
+  return checkGap({
+    status: "ok",
+    route: "coin",
+    usd: best[1],
+    endpoint: s.endpoints[0],
+    coinId: s.coinId,
+    pointTs: best[0],
+    gapMin: Math.round((ts - best[0]) / 60),
+    link: `https://www.coingecko.com/en/coins/${s.coinId}`,
+  });
 }
