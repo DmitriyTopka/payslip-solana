@@ -24,9 +24,14 @@ function allow(ip: string) {
   if (hits.size > 5000) for (const [k, v] of hits) if (!v.some((t) => now - t < WINDOW_MS)) hits.delete(k);
   return true;
 }
+// Platform-set headers only; the left X-Forwarded-For entry is client-controlled.
 function clientIp(req: Request) {
-  return req.headers.get("x-forwarded-for")?.split(",")[0].trim() || req.headers.get("x-real-ip") || "local";
+  return req.headers.get("x-vercel-forwarded-for")?.split(",")[0].trim() || req.headers.get("x-real-ip")?.trim() || "shared";
 }
+
+// Global cap on statements built at the same time.
+const MAX_CONCURRENT = 3;
+let running = 0;
 
 function bad(message: string, status = 400) {
   return Response.json({ error: message }, { status });
@@ -55,11 +60,15 @@ export async function GET(req: Request) {
   if (!CURRENCIES.includes(currency)) return bad(`Currency must be one of ${CURRENCIES.join(", ")}.`);
   if (!allow(clientIp(req))) return bad("Too many statements in a minute. Wait a little and try again.", 429);
 
+  if (running >= MAX_CONCURRENT) return bad("The service is busy building other statements. Try again in a minute.", 429);
+  running++;
   try {
     return Response.json(await buildPayslip(address, from, to, currency, req.signal));
   } catch (e) {
     safeLog(e);
     if (e instanceof BudgetError && e.kind === "aborted") return bad("Request cancelled.", 499);
     return bad("Could not build the statement right now. Try again in a minute.", 502);
+  } finally {
+    running--;
   }
 }

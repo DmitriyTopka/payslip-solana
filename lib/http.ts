@@ -74,13 +74,21 @@ async function diskSet(k: string, entry: { t: number; data: unknown }) {
   } catch {} // read-only fs: memory cache only
 }
 
-// Holds only host and path: never the query string or headers.
+// Static source label only: never URL, path, query or headers (some RPC URLs carry a key in the path).
+export function sourceLabel(url: string): string {
+  const host = new URL(url).host;
+  if (host === "api.geckoterminal.com" || url.includes("/api/v3/onchain/")) return "geckoterminal";
+  if (host.endsWith("coingecko.com")) return "coingecko";
+  if (host === "bank.gov.ua") return "nbu";
+  return "solana-rpc";
+}
+
 export class HttpError extends Error {
   public where: string;
   constructor(public status: number, url: string) {
-    const u = new URL(url);
-    super(`HTTP ${status} from ${u.host}${u.pathname}`);
-    this.where = u.host + u.pathname;
+    const label = sourceLabel(url);
+    super(`HTTP ${status} from ${label}`);
+    this.where = label;
   }
 }
 
