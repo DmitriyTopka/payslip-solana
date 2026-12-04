@@ -1,0 +1,85 @@
+// Shared types for the payslip API and UI.
+
+export type Currency = "UAH" | "EUR" | "NGN" | "INR" | "PHP";
+export const CURRENCIES: Currency[] = ["UAH", "EUR", "NGN", "INR", "PHP"];
+
+export type IncomingTransfer = {
+  signature: string;
+  time: number; // unix seconds
+  mint: string;
+  amount: number; // ui units
+  sender: string | null; // fee payer, if not the wallet itself
+};
+
+export type PriceSource = {
+  status: "ok" | "not_priced";
+  route?: "coin" | "pool";
+  usd?: number; // price of 1 token in USD
+  endpoint?: string; // API path used, without host
+  coinId?: string;
+  pool?: string;
+  poolName?: string;
+  pointTs?: number; // timestamp of the price point used
+  gapMin?: number; // minutes between payment and price point (positive = point before payment)
+  link?: string; // public page for a human to recheck
+  reserveUsdNow?: number; // current pool reserve, pool route only
+  reason?: string;
+};
+
+export type TokenMeta = {
+  mint: string;
+  symbol: string;
+  name: string;
+  coinId: string | null;
+  gtScore: number | null;
+  maxReserveUsd: number; // best pool liquidity right now
+};
+
+export type RowStatus = "ok" | "not_priced" | "excluded";
+
+export type PayslipRow = {
+  signature: string;
+  time: number;
+  mint: string;
+  symbol: string;
+  amount: number;
+  sender: string | null;
+  senderLabel: string; // "unknown sender" until a label exists
+  invoice: string | null; // reserved for the invoice feature
+  price: PriceSource;
+  valueUsd: number | null;
+  valueFiatMarket: number | null;
+  valueFiatNbu: number | null; // UAH only
+  realisableFiat: number | null;
+  realisableNote: string | null;
+  fxMarket: FxRate | null;
+  fxNbu: FxRate | null;
+  status: RowStatus;
+  reason: string | null;
+};
+
+export type FxRate = {
+  rate: number; // 1 USD in fiat
+  date: string; // YYYY-MM-DD
+  source: "coingecko" | "nbu";
+  endpoint: string;
+  link: string;
+};
+
+export type Payslip = {
+  address: string;
+  from: string;
+  to: string;
+  currency: Currency;
+  generatedAt: string;
+  rows: PayslipRow[];
+  totals: {
+    market: number;
+    nbu: number | null;
+    realisable: number;
+    counts: { ok: number; not_priced: number; excluded: number };
+  };
+  scan: { signaturesScanned: number; truncated: boolean; rowLimitHit: boolean };
+  attribution: { text: string; url: string; endpoints: string[] };
+  notice: string;
+};
