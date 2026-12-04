@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { Budget } from "./budget";
+import { BudgetError, type Budget } from "./budget";
 
 const CACHE_DIR = process.env.PAYSLIP_CACHE_DIR || path.join(process.cwd(), ".cache");
 const FAST = process.env.PAYSLIP_FAST_HTTP === "1"; // tests only: no pacing or backoff
@@ -97,21 +97,55 @@ export class HttpError extends Error {
 
 type Opts = { ttlMs: number; headers?: Record<string, string>; body?: string; cacheNull?: boolean; budget?: Budget };
 
+const NOT_FOUND_TTL_MS = 3600_000; // a 404 may turn into data later
+const CALL_TIMEOUT_MS = 10_000;
+
+// Transient failure: rate limit, server error or timeout. A retry later can succeed.
+export function isTransient(e: unknown): boolean {
+  return e instanceof HttpError && (e.status === 408 || e.status === 429 || e.status >= 500);
+}
+
+const fresh = (entry: { t: number; data: unknown }, ttlMs: number) =>
+  Date.now() - entry.t <= (entry.data === null ? Math.min(ttlMs, NOT_FOUND_TTL_MS) : ttlMs);
+
+async function readCache(k: string, ttlMs: number) {
+  const m = memGet(k);
+  if (m && fresh(m, ttlMs)) return m;
+  const d = await diskGet(k, FOREVER);
+  if (d && fresh(d, ttlMs)) {
+    memSet(k, d);
+    return d;
+  }
+  return null;
+}
+async function writeCache(k: string, data: unknown) {
+  const entry = { t: Date.now(), data };
+  memSet(k, entry);
+  await diskSet(k, entry);
+}
+
+// Named cache entries (e.g. a frozen list of transactions for one statement).
+export async function snapshotGet<T>(name: string, ttlMs: number): Promise<T | null> {
+  const e = await readCache(keyOf("snapshot:" + name), ttlMs);
+  return e ? (e.data as T) : null;
+}
+export async function snapshotSet(name: string, data: unknown) {
+  await writeCache(keyOf("snapshot:" + name), data);
+}
+
 // The cache key never includes headers, so API keys stay out of it.
 export async function cachedJson<T = unknown>(url: string, opts: Opts): Promise<T> {
   const k = keyOf(url, opts.body);
-  const m = memGet(k);
-  if (m && Date.now() - m.t <= opts.ttlMs) return m.data as T;
-  const d = await diskGet(k, opts.ttlMs);
-  if (d) {
-    memSet(k, d);
-    return d.data as T;
-  }
+  const hit = await readCache(k, opts.ttlMs);
+  if (hit) return hit.data as T;
   const host = new URL(url).host;
+  const budget = opts.budget;
   for (let i = 0; i < 6; i++) {
-    opts.budget?.spend(); // counts retries too
+    budget?.spend(); // counts retries too
     await pace(host);
-    opts.budget?.check();
+    budget?.check();
+    const left = budget ? budget.remainingMs() : CALL_TIMEOUT_MS;
+    const timeout = AbortSignal.timeout(Math.max(1, Math.min(left, CALL_TIMEOUT_MS)));
     let r: Response;
     try {
       r = await fetch(url, {
@@ -119,29 +153,32 @@ export async function cachedJson<T = unknown>(url: string, opts: Opts): Promise<
         headers: { accept: "application/json", ...(opts.body ? { "content-type": "application/json" } : {}), ...opts.headers },
         body: opts.body,
         cache: "no-store",
-        signal: opts.budget?.signal,
+        signal: budget?.signal ? AbortSignal.any([budget.signal, timeout]) : timeout,
       });
     } catch {
-      opts.budget?.check();
-      await sleep(1000 * (i + 1));
-      continue;
+      if (budget?.signal?.aborted) throw new BudgetError("aborted");
+      // Timeout or network error: retry only if there is time left.
+      if (!budget || budget.remainingMs() > 2000) {
+        await sleep(Math.min(1000 * (i + 1), budget ? budget.remainingMs() - 1000 : 1000));
+        continue;
+      }
+      throw new HttpError(408, url);
     }
     if (r.status === 429 || r.status >= 500) {
       const ra = Number(r.headers.get("retry-after"));
-      await sleep(Math.min(ra > 0 ? ra * 1000 : 2500 * (i + 1), 15000));
+      const wait = Math.min(ra > 0 ? ra * 1000 : 2500 * (i + 1), 15000);
+      // Never sleep past the deadline: report the source as unavailable instead.
+      if (budget && wait >= budget.remainingMs() - 500) throw new HttpError(r.status, url);
+      await sleep(wait);
       continue;
     }
     if (r.status === 404 && opts.cacheNull) {
-      const entry = { t: Date.now(), data: null };
-      memSet(k, entry);
-      await diskSet(k, entry);
+      await writeCache(k, null);
       return null as T;
     }
     if (!r.ok) throw new HttpError(r.status, url);
     const data = await r.json();
-    const entry = { t: Date.now(), data };
-    memSet(k, entry);
-    await diskSet(k, entry);
+    await writeCache(k, data);
     return data as T;
   }
   throw new HttpError(429, url);

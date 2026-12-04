@@ -13,30 +13,31 @@ export class Budget {
   maxCalls: number;
   signal?: AbortSignal;
   private deadline: number;
-  constructor(maxCalls: number, deadlineMs: number, signal?: AbortSignal) {
+  private parent?: Budget;
+  constructor(maxCalls: number, deadlineMs: number, signal?: AbortSignal, parent?: Budget) {
     this.maxCalls = maxCalls;
     this.signal = signal;
     this.deadline = Date.now() + deadlineMs;
+    this.parent = parent;
+  }
+  remainingMs(): number {
+    const own = this.deadline - Date.now();
+    return this.parent ? Math.min(own, this.parent.remainingMs()) : own;
   }
   // Throws if the next network call is not allowed.
   check() {
     if (this.signal?.aborted) throw new BudgetError("aborted");
-    if (Date.now() > this.deadline) throw new BudgetError("deadline");
+    this.parent?.check();
+    if (this.remainingMs() <= 0) throw new BudgetError("deadline");
     if (this.calls >= this.maxCalls) throw new BudgetError("calls");
   }
   spend() {
     this.check();
     this.calls++;
+    this.parent?.spend();
   }
-  // A narrower budget (own deadline) that also counts against this one.
+  // A narrower budget (own call cap and deadline) that also counts against this one.
   child(maxCalls: number, deadlineMs: number): Budget {
-    const c = new Budget(maxCalls, deadlineMs, this.signal);
-    const own = c.spend.bind(c);
-    c.spend = () => {
-      this.check();
-      own();
-      this.calls++;
-    };
-    return c;
+    return new Budget(maxCalls, deadlineMs, this.signal, this);
   }
 }
