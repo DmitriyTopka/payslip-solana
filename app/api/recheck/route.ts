@@ -1,4 +1,4 @@
-import { admit, aborted, bad, clientIp, periodError, safeLog } from "@/lib/guard";
+import { admit, aborted, bad, clientIp, periodError, readLimited, safeLog } from "@/lib/guard";
 import { recheck } from "@/lib/recheck";
 import { DamagedLink, duplicateRows, MAX_INFLATED_BYTES, validatePayload, verifyStatement, type LinkPayload } from "@/lib/statement";
 
@@ -9,11 +9,11 @@ export const maxDuration = 300;
 // a free price service. Rows are read again from the chain, prices and rates fetched again.
 // Same limits, budget and cache as the statement. Logs: only error kinds (lib/guard safeLog).
 export async function POST(req: Request) {
-  const text = await req.text();
-  if (text.length > MAX_INFLATED_BYTES) return bad("The statement is too large.", 413);
+  const raw = await readLimited(req, MAX_INFLATED_BYTES);
+  if (!raw) return bad("The statement is too large.", 413);
   let p: LinkPayload;
   try {
-    p = validatePayload(JSON.parse(text));
+    p = validatePayload(JSON.parse(new TextDecoder().decode(raw)));
   } catch (e) {
     return bad(e instanceof DamagedLink ? e.message : "Body must be the signed statement as JSON.");
   }
@@ -24,6 +24,9 @@ export async function POST(req: Request) {
   // A signed statement must not count one payment twice. (A row outside the period is not refused
   // here: the check page marks just that row.)
   if (duplicateRows(c.rows).length) return bad("A row repeats: the same transaction and token appear twice.");
+  // The signature only filters out junk and edited links. It is not access control: anyone can
+  // sign a statement with their own key. lib/recheck therefore fetches prices only for payments
+  // the chain really shows.
   if (!(await verifyStatement(c, sig))) return bad("The signature does not match this statement, so it is not rechecked.", 403);
   const ip = clientIp(req);
   if (!ip) return bad("Could not identify the client.");

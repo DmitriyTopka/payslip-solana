@@ -76,4 +76,32 @@ export function periodError(from: string, to: string, today = new Date().toISOSt
   return null;
 }
 
+// Reads the body with a running byte count and stops as soon as it passes `limit`,
+// before anything is decoded or parsed. Returns null when it is too large.
+export async function readLimited(req: Request, limit: number): Promise<Uint8Array | null> {
+  const declared = Number(req.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > limit) return null;
+  if (!req.body) return new Uint8Array();
+  const reader = req.body.getReader();
+  const parts: Uint8Array[] = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.length;
+    if (n > limit) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const part of parts) {
+    out.set(part, o);
+    o += part.length;
+  }
+  return out;
+}
+
 export const aborted = (e: unknown) => e instanceof BudgetError && e.kind === "aborted";
