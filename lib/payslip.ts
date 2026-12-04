@@ -64,24 +64,22 @@ export async function buildPayslip(address: string, from: string, to: string, cu
   const budget = new Budget(maxCalls(), REQUEST_DEADLINE_MS, signal);
   const fromTs = Date.parse(from + "T00:00:00Z") / 1000;
   const toTs = Date.parse(to + "T23:59:59Z") / 1000; // fixed per request, part of the cache key
-  let transactions: number | null = null;
-  let priced: number | null = null;
+  const progress: Computing["progress"] = { transactionsRead: null, transactionsTotal: null, rowsPriced: null, rowsTotal: null };
   const notReady = (): Computing => ({
     status: "computing",
     message: "Still computing, retry in a few seconds",
-    progress: { transactions, priced },
+    progress: { ...progress },
   });
 
   try {
     // 1. Fixed coverage: the newest transactions of the period.
     let scan;
     try {
-      scan = await fetchIncoming(address, fromTs, toTs, budget);
+      scan = await fetchIncoming(address, fromTs, toTs, budget, progress);
     } catch (e) {
       if (classify(e) === "retry") throw new NotReady();
       throw e; // the wallet itself could not be read
     }
-    transactions = scan.signaturesScanned;
     const transfers = scan.transfers;
     const endpoints = new Set<string>();
 
@@ -114,6 +112,7 @@ export async function buildPayslip(address: string, from: string, to: string, cu
 
     // 4. Decide, in time order, which rows get a price (the row limit is deterministic).
     const rows = transfers.map(emptyRow);
+    progress.rowsTotal = rows.length;
     const toPrice: number[] = [];
     let rowLimitHit = false;
     transfers.forEach((t, i) => {
@@ -140,10 +139,13 @@ export async function buildPayslip(address: string, from: string, to: string, cu
 
     // 5. Prices of other tokens, 4 at a time.
     const prices = new Map<number, PriceSource | "unavailable">();
+    const settled = rows.filter((r) => r.reason || r.status === "excluded").length + transfers.filter((t) => isSeriesPriced(t.mint) && series.has(t.mint)).length;
+    progress.rowsPriced = settled;
     await mapLimit(toPrice, PARALLEL, async (i) => {
       const info = metaByMint.get(transfers[i].mint) as TokenInfo;
       try {
         prices.set(i, await priceUsdAt(info, transfers[i].time, budget));
+        progress.rowsPriced = (progress.rowsPriced ?? 0) + 1;
       } catch (e) {
         if (classify(e) === "retry") throw new NotReady();
         prices.set(i, "unavailable");
@@ -154,7 +156,6 @@ export async function buildPayslip(address: string, from: string, to: string, cu
       if (s && rows[i].status === "not_priced" && !rows[i].reason) prices.set(i, priceFromSeries(s, t.time));
       else if (isSeriesPriced(t.mint) && !s && !rows[i].reason) prices.set(i, "unavailable");
     });
-    priced = prices.size;
 
     // 6. Fiat rates per day, then pool history for unlisted tokens, then each row.
     const fx = memo<FxRate | null>((d) => marketRate(currency, d, budget));
@@ -251,7 +252,7 @@ export async function buildPayslip(address: string, from: string, to: string, cu
         realisableIncomplete: cut || notPriced > 0 || ok.some((r) => r.realisableFiat == null),
         counts: { ok: ok.length, not_priced: notPriced, excluded: rows.filter((r) => r.status === "excluded").length },
       },
-      scan: { signaturesScanned: scan.signaturesScanned, truncated: cut, rowLimitHit, reasons: scan.reasons, coverage: scan.coverage },
+      scan: { signaturesScanned: scan.signaturesScanned, truncated: cut, rowLimitHit, reasons: scan.reasons, coverage: scan.coverage, asOf: scan.asOf },
       attribution: { text: "Data by Coingecko API", url: "https://www.coingecko.com/en/api", endpoints: [...endpoints].sort() },
       notice: "Not tax advice. Values are estimates for your own records.",
     };

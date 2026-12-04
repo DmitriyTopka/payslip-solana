@@ -2,7 +2,7 @@
 // Coverage is fixed by count (newest MAX_TX transactions of the period), not by time,
 // so the same request always covers the same transactions.
 import { orderTokenAccounts, parseTokenAccounts, type TokenAccountInfo } from "./accounts";
-import { Budget } from "./budget";
+import { Budget, BudgetError } from "./budget";
 import { cachedJson, FOREVER, snapshotGet, snapshotSet } from "./http";
 import { incomingFromTx, type ParsedTx } from "./incomeRule";
 import type { IncomingTransfer } from "./types";
@@ -76,11 +76,11 @@ const ddmm = (ts: number) => {
   return `${String(d.getUTCDate()).padStart(2, "0")}.${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 };
 
-type Snapshot = { sigs: { signature: string; blockTime: number }[]; truncated: boolean; reasons: string[] };
+type Snapshot = { sigs: { signature: string; blockTime: number }[]; truncated: boolean; reasons: string[]; takenAt: number };
 
 // Lists the covered transactions once and freezes the list (10 min for a period that ends now).
 async function coveredSignatures(wallet: string, fromTs: number, toTs: number, budget: Budget): Promise<Snapshot> {
-  const name = `scan:v2:${RPC_HISTORY()}:${wallet}:${fromTs}:${toTs}`;
+  const name = `scan:v3:${RPC_HISTORY()}:${wallet}:${fromTs}:${toTs}`;
   const live = toTs * 1000 > Date.now() - 3600_000;
   const snap = await snapshotGet<Snapshot>(name, live ? 10 * 60_000 : FOREVER);
   if (snap) return snap;
@@ -134,16 +134,28 @@ async function coveredSignatures(wallet: string, fromTs: number, toTs: number, b
     sorted.length = MAX_TX;
     truncated = true;
   }
-  const out: Snapshot = { sigs: sorted.map((s) => ({ signature: s.signature, blockTime: s.blockTime ?? 0 })), truncated, reasons };
+  const out: Snapshot = { sigs: sorted.map((s) => ({ signature: s.signature, blockTime: s.blockTime ?? 0 })), truncated, reasons, takenAt: Math.floor(Date.now() / 1000) };
   await snapshotSet(name, out);
   return out;
 }
 
-// Throws BudgetError or a transient HttpError when the scan cannot finish now: the caller answers "retry".
-export async function fetchIncoming(wallet: string, fromTs: number, toTs: number, budget: Budget) {
-  const snap = await coveredSignatures(wallet, fromTs, toTs, budget);
-  const reasons = [...snap.reasons];
-  let truncated = snap.truncated;
+export type ScanProgress = { transactionsRead: number | null; transactionsTotal: number | null };
+
+type ReadResult = { out: IncomingTransfer[]; unreadable: number };
+type Job = { done: Promise<ReadResult>; progress: { read: number; total: number } };
+// One background reader per frozen transaction list. It is not tied to an HTTP request:
+// a request waits for it up to its own deadline, and the next request picks up the same job.
+const jobs = new Map<string, Job>();
+export const TX_WORKERS = 16; // mainnet-beta concurrency is capped adaptively in lib/http
+const JOB_DEADLINE_MS = 10 * 60_000;
+const MAX_JOBS = 6; // background readers at once, across all clients
+
+function readTransactions(key: string, wallet: string, snap: Snapshot): Job {
+  const existing = jobs.get(key);
+  if (existing) return existing;
+  if (jobs.size >= MAX_JOBS) throw new BudgetError("calls"); // busy: the caller answers "retry"
+  const budget = new Budget(MAX_TX * 2 * 6, JOB_DEADLINE_MS); // primary + archival, with retries
+  const progress = { read: 0, total: snap.sigs.length };
   const out: IncomingTransfer[] = [];
   let unreadable = 0;
   const queue = [...snap.sigs];
@@ -153,7 +165,7 @@ export async function fetchIncoming(wallet: string, fromTs: number, toTs: number
       try {
         const params = [s.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: "finalized" }];
         const ttl = fresh ? 60_000 : FOREVER;
-        // Fast RPC first; it has only recent transactions, older ones come from the archival RPC.
+        // Fast RPC first; it keeps only recent transactions, older ones come from the archival RPC.
         let tx = await rpc<ParsedTx | null>("getTransaction", params, ttl, budget);
         if (!tx && RPC_TX() !== RPC()) tx = await rpc<ParsedTx | null>("getTransaction", params, ttl, budget, RPC_TX());
         if (tx) out.push(...incomingFromTx(tx, wallet));
@@ -162,21 +174,60 @@ export async function fetchIncoming(wallet: string, fromTs: number, toTs: number
         if (!(e instanceof RpcError)) throw e;
         unreadable++;
       }
+      progress.read++;
     }
   };
-  // mainnet-beta answers old getTransaction in ~4 s each, so 8 in flight (its limit is 40 connections).
-  await Promise.all(Array.from({ length: 8 }, worker));
-  if (unreadable) {
-    truncated = true;
-    reasons.push(`${unreadable} ${unreadable === 1 ? "transaction" : "transactions"} could not be read from the RPC`);
+  const done = Promise.all(Array.from({ length: TX_WORKERS }, worker)).then(() => ({ out, unreadable }));
+  const job = { done, progress };
+  jobs.set(key, job);
+  // Finished or failed: drop the job; the cache keeps every transaction already read.
+  done.then(() => jobs.delete(key), () => jobs.delete(key));
+  return job;
+}
+
+// Throws BudgetError or a transient HttpError when the scan cannot finish now: the caller answers "retry".
+// `progress` is filled as the scan goes, so a "retry" answer can say how far it got.
+export async function fetchIncoming(wallet: string, fromTs: number, toTs: number, budget: Budget, progress?: ScanProgress) {
+  const snap = await coveredSignatures(wallet, fromTs, toTs, budget);
+  const key = `${wallet}:${fromTs}:${toTs}:${snap.takenAt}`;
+  const job = readTransactions(key, wallet, snap);
+  const tick = () => {
+    if (progress) {
+      progress.transactionsRead = job.progress.read;
+      progress.transactionsTotal = job.progress.total;
+    }
+  };
+  tick();
+  const timer = setInterval(tick, 250);
+  let res: ReadResult;
+  let stop: ReturnType<typeof setTimeout> | undefined;
+  try {
+    res = await Promise.race([
+      job.done,
+      new Promise<never>((_, reject) => {
+        stop = setTimeout(() => reject(new BudgetError("deadline")), Math.max(0, budget.remainingMs()));
+      }),
+    ]);
+  } finally {
+    clearInterval(timer);
+    clearTimeout(stop);
+    tick();
   }
-  out.sort((a, b) => a.time - b.time || (a.signature < b.signature ? -1 : 1) || (a.mint < b.mint ? -1 : 1));
+  const reasons = [...snap.reasons];
+  let truncated = snap.truncated;
+  if (res.unreadable) {
+    truncated = true;
+    reasons.push(`${res.unreadable} ${res.unreadable === 1 ? "transaction" : "transactions"} could not be read from the RPC`);
+  }
+  const out = [...res.out].sort((a, b) => a.time - b.time || (a.signature < b.signature ? -1 : 1) || (a.mint < b.mint ? -1 : 1));
   const times = snap.sigs.map((s) => s.blockTime);
+  const live = toTs * 1000 > Date.now() - 3600_000;
   return {
     transfers: out,
     signaturesScanned: snap.sigs.length,
     truncated,
     reasons,
+    asOf: live ? snap.takenAt : null, // the list was frozen at this moment
     coverage: times.length ? { from: Math.min(...times), to: Math.max(...times), count: times.length } : null,
   };
 }

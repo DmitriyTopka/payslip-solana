@@ -92,6 +92,7 @@ export type Payslip = {
     rowLimitHit: boolean;
     reasons: string[];
     coverage: { from: number; to: number; count: number } | null; // unix seconds of oldest and newest covered tx
+    asOf: number | null; // for a period that ends today: when the transaction list was taken
   };
   attribution: { text: string; url: string; endpoints: string[] };
   notice: string;
@@ -101,5 +102,5 @@ export type Payslip = {
 export type Computing = {
   status: "computing";
   message: string;
-  progress: { transactions: number | null; priced: number | null };
+  progress: { transactionsRead: number | null; transactionsTotal: number | null; rowsPriced: number | null; rowsTotal: number | null };
 };
