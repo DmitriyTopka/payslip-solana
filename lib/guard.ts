@@ -42,7 +42,7 @@ export function clientIp(req: Request): string | null {
 // A statement is a client IP plus address, period and currency. People behind one NAT share
 // an IP, so one IP may build up to MAX_PER_CLIENT different statements at once.
 const MAX_CONCURRENT = 3;
-const runningByIp = new Map<string, Set<string>>(); // statements with a request in progress, per IP
+const runningByIp = new Map<string, Map<string, number>>(); // requests in progress per IP and statement
 
 export function bad(message: string, status = 400) {
   return Response.json({ error: message }, { status });
@@ -58,19 +58,26 @@ export function safeLog(e: unknown) {
 }
 
 // Admits one request for `statement` (a key from lib/jobs statementKey, or a recheck key).
+// A second tab with the same statement joins it: same slot, and the work underneath is shared
+// (one background reader per statement, in-flight RPC calls shared), so it is not refused.
 // Returns an error Response, or a release function to call when the request ends.
 export function admit(ip: string, statement: string, rateMessage: string): Response | (() => void) {
   if (!allow(ip)) return bad(rateMessage, 429);
-  const mineRunning = runningByIp.get(ip) ?? new Set<string>();
-  if (mineRunning.has(statement)) return bad("This statement is still being built. Wait for it to finish.", 429);
-  const mine = new Set([...mineRunning, ...statementsOf(ip)]);
+  const mineRunning = runningByIp.get(ip) ?? new Map<string, number>();
+  const mine = new Set([...mineRunning.keys(), ...statementsOf(ip)]);
   if (!mine.has(statement) && mine.size >= MAX_PER_CLIENT) return bad("Another statement from your network is being built, retry shortly.", 429);
   const busy = new Set(jobIds());
-  for (const [who, set] of runningByIp) for (const st of set) busy.add(jobId(who, st));
+  for (const [who, set] of runningByIp) for (const st of set.keys()) busy.add(jobId(who, st));
   if (!busy.has(jobId(ip, statement)) && busy.size >= MAX_CONCURRENT) return bad("The service is busy building other statements. Try again in a minute.", 429);
-  runningByIp.set(ip, mineRunning.add(statement));
+  mineRunning.set(statement, (mineRunning.get(statement) ?? 0) + 1);
+  runningByIp.set(ip, mineRunning);
+  let released = false;
   return () => {
-    mineRunning.delete(statement);
+    if (released) return;
+    released = true;
+    const left = (mineRunning.get(statement) ?? 1) - 1;
+    if (left > 0) mineRunning.set(statement, left);
+    else mineRunning.delete(statement);
     if (!mineRunning.size && runningByIp.get(ip) === mineRunning) runningByIp.delete(ip);
   };
 }

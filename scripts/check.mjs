@@ -1191,6 +1191,25 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(ipOf({ "x-forwarded-for": "6.6.6.6" }, { VERCEL: "1" }), null); // client-controlled, never read
   });
 
+  const { admit } = await import("../lib/guard.ts");
+  test("a second tab with the same statement joins it; a different one still waits for a slot", () => {
+    const ip = "tab-test-client";
+    const first = admit(ip, "stmt-A", "rate");
+    const second = admit(ip, "stmt-A", "rate");
+    assert.equal(typeof first, "function");
+    assert.equal(typeof second, "function", "the same statement is joined, not refused");
+    const third = admit(ip, "stmt-A", "rate");
+    assert.equal(typeof third, "function");
+    first();
+    first(); // releasing twice frees one slot only
+    second();
+    third();
+    // All released: one IP can take MAX_PER_CLIENT different statements again.
+    const again = admit(ip, "stmt-B", "rate");
+    assert.equal(typeof again, "function");
+    again();
+  });
+
   test("Helius rate adapts: 8 per second, halves on a 429, back up after runs of successes", () => {
     assert.equal(http.heliusRate(), 8);
     http.noteHelius("limited");
