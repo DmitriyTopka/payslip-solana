@@ -5,7 +5,7 @@ import { orderTokenAccounts, parseTokenAccounts, type TokenAccountInfo } from ".
 import { Budget, BudgetError } from "./budget";
 import { cachedJson, cachedRpcBatch, FOREVER, maskKey, snapshotGet, snapshotSet } from "./http";
 import { incomingFromTx, type ParsedTx } from "./incomeRule";
-import { invoiceRef, invoicesIn, invoiceStatus, USDC_MINT, type InvoiceStatus } from "./invoice";
+import { invoiceRef, invoicesIn, invoiceStatus, paidForInvoice, USDC_DP, USDC_MINT, type InvoiceStatus } from "./invoice";
 import { ClientBusy, JobsBusy, runWorkers, startOrJoin } from "./jobs";
 import type { IncomingTransfer } from "./types";
 
@@ -298,8 +298,11 @@ export async function readTransaction(signature: string, budget: Budget): Promis
 // Payment status of invoice n. Anyone can send junk transactions that mention a reference, so
 // the reference alone is not read through: its signatures are listed (no transaction reads), the
 // recipient's USDC accounts are listed back to the oldest of them, and only transactions in both
-// lists are read. When a limit stops the search, the answer says "not checked fully".
-export const INVOICE_LIMITS = { page: 1000, refPages: 10, accountPages: 10, reads: 50 };
+// lists are read. Junk can also put the recipient's USDC account in as a read-only key, so reads go
+// newest first in waves and stop once the invoice is paid; a read that pays nothing for invoice n
+// counts against a separate, larger cap (`junkReads`), so junk cannot push an older real payment
+// out of the 50 useful reads. When a limit stops the search, the answer says "not checked fully".
+export const INVOICE_LIMITS = { page: 1000, refPages: 10, accountPages: 10, reads: 50, junkReads: 300, wave: 25 };
 type Limits = typeof INVOICE_LIMITS;
 
 async function signaturePages(addr: string, budget: Budget, lim: Limits, maxPages: number, stopBefore?: number) {
@@ -359,20 +362,39 @@ export async function checkInvoice(recipient: string, n: number, expected: numbe
     candidates = [...inBoth];
   }
   candidates.sort((x, y) => (refSigs.get(y) ?? 0) - (refSigs.get(x) ?? 0));
-  if (candidates.length > lim.reads) {
-    complete = false;
-    candidates = candidates.slice(0, lim.reads);
+  const txs: ParsedTx[] = [];
+  const notes: string[] = [];
+  let paying = 0;
+  let junk = 0;
+  let next = 0;
+  const wanted = Math.round(expected * 10 ** USDC_DP);
+  const paidUnits = () => txs.reduce((s, t) => s + Math.round(paidForInvoice(t, recipient, n) * 10 ** USDC_DP), 0);
+  while (next < candidates.length) {
+    if (paying >= lim.reads || junk >= lim.junkReads) {
+      complete = false;
+      if (junk >= lim.junkReads) notes.push(`${junk} transactions mention this invoice and pay nothing for it: older ones were not looked at`);
+      break;
+    }
+    const wave = candidates.slice(next, next + Math.min(lim.wave, lim.reads - paying, lim.junkReads - junk));
+    next += wave.length;
+    const got = await Promise.all(
+      wave.map((sig) =>
+        readTransaction(sig, budget).catch((e) => {
+          if (!outOfBudget(e) && !(e instanceof RpcError)) throw e;
+          complete = false;
+          return null;
+        }),
+      ),
+    );
+    for (const tx of got) {
+      if (!tx) continue;
+      txs.push(tx);
+      if (paidForInvoice(tx, recipient, n) > 0) paying++;
+      else junk++;
+    }
+    if (paidUnits() >= wanted) break; // paid in full: older transactions cannot change that
   }
-  const txs = await Promise.all(
-    candidates.map((sig) =>
-      readTransaction(sig, budget).catch((e) => {
-        if (!outOfBudget(e) && !(e instanceof RpcError)) throw e;
-        complete = false;
-        return null;
-      }),
-    ),
-  );
-  return invoiceStatus(txs.filter((t): t is ParsedTx => t != null), recipient, n, expected, complete);
+  return invoiceStatus(txs, recipient, n, expected, complete, notes);
 }
 
 export type ScanProgress = { transactionsRead: number | null; transactionsTotal: number | null };

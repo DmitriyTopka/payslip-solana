@@ -691,7 +691,7 @@ test("request budget: child calls count against the parent, abort stops work", (
   };
   const flood = Array.from({ length: 25 }, (_, i) => junk(i));
   const ref7 = (addr) => (addr === refA7 ? [...flood.slice(0, 12), { signature: invSig, blockTime: T, err: null }, ...flood.slice(12)] : []);
-  const small = { page: 5, refPages: 10, accountPages: 3, reads: 10 };
+  const small = { page: 5, refPages: 10, accountPages: 3, reads: 10, junkReads: 60, wave: 4 };
   const statusOn = async (refSigs, n, expected, lim = small, budget = new Budget(200, 20_000)) => {
     const reads = [];
     globalThis.fetch = statusNet(refSigs, { reads });
@@ -729,6 +729,46 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(sBudget.r.complete, false);
     assert.equal(sBudget.r.status, "none");
     assert.ok(sBudget.r.notes.some((t) => t.startsWith("not checked fully")));
+  });
+  // 51 junk transactions carry the reference and the recipient's USDC account (read-only), so they
+  // sit in both lists and are newer than the real payment. They pay nothing, so they do not use up
+  // the 50 useful reads, and the older payment is still found with the real limits.
+  const junkTx = (i) => {
+    const t = JSON.parse(JSON.stringify(invTx).replaceAll(invSig, junk(i).signature));
+    t.meta.postTokenBalances = JSON.parse(JSON.stringify(t.meta.preTokenBalances ?? []));
+    t.meta.postBalances = [...(t.meta.preBalances ?? [])];
+    return { ...t, blockTime: junk(i).blockTime };
+  };
+  const refSpam = Array.from({ length: 51 }, (_, i) => junk(i));
+  const spamList = [...refSpam, { signature: invSig, blockTime: T, err: null }];
+  const spamReads = [];
+  globalThis.fetch = async (url, init) => {
+    const { method, params } = init?.body ? JSON.parse(init.body) : {};
+    if (method === "getTokenAccountsByOwner") return json({ result: { value: params[1]?.mint === fx.usdc ? [{ pubkey: ataA }] : [] } });
+    if (method === "getSignaturesForAddress") {
+      const list = params[0] === ataA || params[0] === refA7 ? spamList : [];
+      const from = params[1].before ? list.findIndex((x) => x.signature === params[1].before) + 1 : 0;
+      return json({ result: list.slice(from, from + params[1].limit) });
+    }
+    if (method === "getTransaction") {
+      spamReads.push(params[0]);
+      const i = refSpam.findIndex((x) => x.signature === params[0]);
+      return json({ result: params[0] === invSig ? { ...invTx, blockTime: T } : i >= 0 ? junkTx(i) : null });
+    }
+    return invNet(url, init);
+  };
+  let sSpam;
+  try {
+    sSpam = await checkInvoice(recipientA, 7, 40, new Budget(450, 20_000));
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  test("51 junk transactions on the recipient's USDC account do not hide an older real payment", () => {
+    assert.equal(inv.paidForInvoice(junkTx(0), recipientA, 7), 0);
+    assert.equal(sSpam.status, "paid");
+    assert.equal(sSpam.signature, invSig);
+    assert.equal(sSpam.complete, true);
+    assert.equal(spamReads.filter((x) => x.startsWith("junk")).length, 51); // the payment itself may come from the cache
   });
   // One transaction that refers to invoices 3 and 7 of the same recipient counts for neither.
   const ambSig = "A".repeat(87) + "S";

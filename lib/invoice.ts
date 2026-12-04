@@ -10,7 +10,7 @@ import { incomingFromTx, type ParsedTx } from "./incomeRule";
 export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 export const MAX_INVOICE = 500; // invoice numbers a statement looks for, 1..500
 const REF_PREFIX = "payslip-invoice-v1:";
-const USDC_DP = 6;
+export const USDC_DP = 6;
 
 export const validInvoiceNumber = (n: number) => Number.isInteger(n) && n >= 1 && n <= MAX_INVOICE;
 
