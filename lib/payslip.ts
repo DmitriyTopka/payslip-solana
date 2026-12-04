@@ -7,6 +7,7 @@ import { hasKey } from "./coingecko";
 import { dateOf, kyivDateOf, marketRate, nbuRate } from "./fiat";
 import { isTransient } from "./http";
 import { fetchIncoming } from "./incoming";
+import { statementKey } from "./jobs";
 import { poolHistory, priceFromSeries, priceUsdAt, stableSeries, tokenMeta, type Series, type TokenInfo } from "./price";
 import { realisableUsd } from "./realisable";
 import { EMPTY_POOL_USD, exclusionReason, noPoolReason, rowWarnings, type PoolHistory } from "./spam";
@@ -60,7 +61,7 @@ function emptyRow(t: IncomingTransfer): PayslipRow {
   };
 }
 
-// `client` (the caller IP) owns the background transaction reader: one per client, see lib/jobs.
+// `client` (the caller IP) and the statement own the background transaction reader, see lib/jobs.
 export async function buildPayslip(address: string, from: string, to: string, currency: Currency, signal?: AbortSignal, client = "local"): Promise<Payslip | Computing> {
   const budget = new Budget(maxCalls(), REQUEST_DEADLINE_MS, signal);
   const fromTs = Date.parse(from + "T00:00:00Z") / 1000;
@@ -76,7 +77,7 @@ export async function buildPayslip(address: string, from: string, to: string, cu
     // 1. Fixed coverage: the newest transactions of the period.
     let scan;
     try {
-      scan = await fetchIncoming(address, fromTs, toTs, budget, progress, client);
+      scan = await fetchIncoming(address, fromTs, toTs, budget, progress, { client, statement: statementKey(address, from, to, currency) });
     } catch (e) {
       if (classify(e) === "retry") throw new NotReady();
       throw e; // the wallet itself could not be read

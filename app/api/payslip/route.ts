@@ -1,6 +1,6 @@
 import { BudgetError } from "@/lib/budget";
 import { HttpError } from "@/lib/http";
-import { jobClients } from "@/lib/jobs";
+import { jobId, jobIds, MAX_PER_CLIENT, statementKey, statementsOf } from "@/lib/jobs";
 import { buildPayslip } from "@/lib/payslip";
 import { CURRENCIES, type Currency } from "@/lib/types";
 
@@ -32,11 +32,12 @@ function clientIp(req: Request): string | null {
   return process.env.NODE_ENV !== "production" ? "local" : null;
 }
 
-// Global cap on statements built at the same time.
-// At most 3 clients at once, counting both requests in progress and background
-// transaction readers (lib/jobs) that outlive a request.
+// Global cap on statements built at the same time: at most 3, counting both requests in
+// progress and background transaction readers (lib/jobs) that outlive a request.
+// A statement is a client IP plus address, period and currency. People behind one NAT share
+// an IP, so one IP may build up to MAX_PER_CLIENT different statements at once.
 const MAX_CONCURRENT = 3;
-const runningByIp = new Set<string>(); // at most 1 statement per client at a time
+const runningByIp = new Map<string, Set<string>>(); // statements with a request in progress, per IP
 
 function bad(message: string, status = 400) {
   return Response.json({ error: message }, { status });
@@ -67,11 +68,16 @@ export async function GET(req: Request) {
   const ip = clientIp(req);
   if (!ip) return bad("Could not identify the client.");
   if (!allow(ip)) return bad("Too many statements in a minute. Wait a little and try again.", 429);
-  if (runningByIp.has(ip)) return bad("Your previous statement is still being built. Wait for it to finish.", 429);
+  const statement = statementKey(address, from, to, currency);
+  const mineRunning = runningByIp.get(ip) ?? new Set<string>();
+  if (mineRunning.has(statement)) return bad("This statement is still being built. Wait for it to finish.", 429);
+  const mine = new Set([...mineRunning, ...statementsOf(ip)]);
+  if (!mine.has(statement) && mine.size >= MAX_PER_CLIENT) return bad("Another statement from your network is being built, retry shortly.", 429);
 
-  const busy = new Set([...runningByIp, ...jobClients()]);
-  if (!busy.has(ip) && busy.size >= MAX_CONCURRENT) return bad("The service is busy building other statements. Try again in a minute.", 429);
-  runningByIp.add(ip);
+  const busy = new Set(jobIds());
+  for (const [who, set] of runningByIp) for (const st of set) busy.add(jobId(who, st));
+  if (!busy.has(jobId(ip, statement)) && busy.size >= MAX_CONCURRENT) return bad("The service is busy building other statements. Try again in a minute.", 429);
+  runningByIp.set(ip, mineRunning.add(statement));
   try {
     const result = await buildPayslip(address, from, to, currency, req.signal, ip);
     // 202: not every covered transaction is priced yet; the same request continues from cache.
@@ -81,6 +87,7 @@ export async function GET(req: Request) {
     if (e instanceof BudgetError && e.kind === "aborted") return bad("Request cancelled.", 499);
     return bad("Could not build the statement right now. Try again in a minute.", 502);
   } finally {
-    runningByIp.delete(ip);
+    mineRunning.delete(statement);
+    if (!mineRunning.size && runningByIp.get(ip) === mineRunning) runningByIp.delete(ip);
   }
 }
