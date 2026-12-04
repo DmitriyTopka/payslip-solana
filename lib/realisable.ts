@@ -21,3 +21,13 @@ export function realisableUsd(amount: number, price: PriceSource): { usd: number
   const out = constantProductOutUsd(amount, price.usd, price.reserveUsdNow ?? 0);
   return { usd: out, note: "Estimated sale into this pool at today's liquidity (historical liquidity not available)" };
 }
+
+// USD that goes into totals. Pool volume and price of an unlisted token can be pumped,
+// so it counts at no more than what its pool could actually pay (today's depth if nothing else).
+export function countedUsd(amount: number, price: PriceSource, listed: boolean): { usd: number; capped: boolean } | null {
+  if (price.status !== "ok" || !price.usd) return null;
+  const market = amount * price.usd;
+  if (listed || price.route !== "pool") return { usd: market, capped: false };
+  const pay = constantProductOutUsd(amount, price.usd, price.reserveUsdNow ?? 0);
+  return { usd: Math.min(market, pay), capped: true };
+}

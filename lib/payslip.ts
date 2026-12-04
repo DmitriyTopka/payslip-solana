@@ -3,8 +3,8 @@ import { Budget, BudgetError } from "./budget";
 import { dateOf, kyivDateOf, marketRate, nbuRate } from "./fiat";
 import { fetchIncoming } from "./incoming";
 import { poolHistory, priceUsdAt, tokenMeta, type TokenInfo } from "./price";
-import { realisableUsd } from "./realisable";
-import { EMPTY_POOL_USD, exclusionReason, noPoolReason } from "./spam";
+import { countedUsd, realisableUsd } from "./realisable";
+import { EMPTY_POOL_USD, exclusionReason, noPoolReason, rowWarnings } from "./spam";
 import type { Currency, FxRate, Payslip, PayslipRow, TokenMeta } from "./types";
 
 export const MAX_PRICED_ROWS = 60;
@@ -51,7 +51,7 @@ export async function buildPayslip(address: string, from: string, to: string, cu
     const row: PayslipRow = {
       signature: t.signature, time: t.time, mint: t.mint, symbol: t.mint.slice(0, 4) + "...", amount: t.amount,
       sender: t.sender, senderLabel: "unknown sender", invoice: null,
-      price: { status: "not_priced" }, valueUsd: null, valueFiatMarket: null, valueFiatNbu: null,
+      price: { status: "not_priced" }, valueUsd: null, valueFiatMarket: null, valueFiatNbu: null, countedFiatMarket: null, countedFiatNbu: null,
       realisableFiat: null, realisableNote: null, note: null, fxMarket: null, fxNbu: null, status: "not_priced", reason: null,
     };
     if (stopped) {
@@ -95,11 +95,17 @@ export async function buildPayslip(address: string, from: string, to: string, cu
       row.realisableFiat = m && real.usd != null ? real.usd * m.rate : null;
       row.realisableNote = real.note;
       let history = null;
+      const notes = rowWarnings(info.meta.gtScore);
+      const counted = countedUsd(t.amount, price, Boolean(info.meta.coinId));
+      if (counted?.capped) notes.push("Unlisted token: counted at what the pool could actually pay");
+      row.countedFiatMarket = m && counted ? counted.usd * m.rate : null;
+      row.countedFiatNbu = n && counted ? counted.usd * n.rate : null;
       if (!info.meta.coinId) {
         history = await poolHistory(info, t.time, budget);
         endpoints.add("/onchain/networks/solana/pools/{pool}/ohlcv/hour");
-        if (price.route === "pool" && (price.reserveUsdNow ?? 0) < EMPTY_POOL_USD) row.note = "Pool is empty now, price from its history";
+        if (price.route === "pool" && (price.reserveUsdNow ?? 0) < EMPTY_POOL_USD) notes.push("Pool is empty now, price from its history");
       }
+      row.note = notes.length ? notes.join(". ") : null;
       const dust = exclusionReason({ coinId: info.meta.coinId, valueUsd: usd, history });
       if (dust) rows.push({ ...row, status: "excluded", reason: dust });
       else if (!m) rows.push({ ...row, status: "not_priced", reason: `No ${currency} market rate for ${day}` });
@@ -120,9 +126,9 @@ export async function buildPayslip(address: string, from: string, to: string, cu
     generatedAt: new Date().toISOString(),
     rows,
     totals: {
-      market: sum((r) => r.valueFiatMarket),
-      nbu: currency === "UAH" ? sum((r) => r.valueFiatNbu) : null,
-      nbuIncomplete: currency === "UAH" && ok.some((r) => r.valueFiatNbu == null),
+      market: sum((r) => r.countedFiatMarket),
+      nbu: currency === "UAH" ? sum((r) => r.countedFiatNbu) : null,
+      nbuIncomplete: currency === "UAH" && ok.some((r) => r.countedFiatNbu == null),
       realisable: sum((r) => r.realisableFiat),
       realisableIncomplete: ok.some((r) => r.realisableFiat == null),
       counts: { ok: ok.length, not_priced: rows.filter((r) => r.status === "not_priced").length, excluded: rows.filter((r) => r.status === "excluded").length },

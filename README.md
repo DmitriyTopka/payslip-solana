@@ -65,6 +65,7 @@ Every statement lists the endpoints it used under the table, and each row links 
 - It does not prove where the money came from. A sender address is not a person.
 - Only UAH has an official central bank rate (NBU). Other currencies use the CoinGecko market rate, and the screen says so.
 - One statement reads at most 300 transactions and prices at most 60 payments within 25 seconds. A busy wallet gets a partial statement marked as such; running it again continues from cache.
+- Pool volume and price of a token that is not listed on CoinGecko can be pumped by its owner. Such a token is kept only if its pool traded in at least 3 separate hours of the day before the payment, and it counts in totals at no more than what the pool could actually pay at today's depth. A low GeckoTerminal trust score shows a warning on the row.
 - A price more than 60 minutes away from the payment is not used: the row says "Not priced" instead of guessing.
 - "Realisable" uses today's pool depth, historical liquidity is not available. For an empty pool it stays blank.
 - Token accounts that were already closed are not found, so old transfers to them can be missed.

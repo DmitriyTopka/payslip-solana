@@ -50,6 +50,8 @@ export type PayslipRow = {
   valueUsd: number | null;
   valueFiatMarket: number | null;
   valueFiatNbu: number | null; // UAH only
+  countedFiatMarket: number | null; // what goes into totals (capped for unlisted tokens)
+  countedFiatNbu: number | null;
   realisableFiat: number | null;
   realisableNote: string | null;
   note: string | null; // e.g. "Pool is empty now, price from its history"

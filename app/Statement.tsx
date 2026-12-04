@@ -80,7 +80,12 @@ function Row({ r, currency }: { r: PayslipRow; currency: Currency }) {
           </>
         )}
       </td>
-      <td className="py-3 pr-4 text-right font-medium tabular-nums text-slate-900">{money(r.valueFiatMarket, currency)}</td>
+      <td className="py-3 pr-4 text-right font-medium tabular-nums text-slate-900">
+        {money(r.valueFiatMarket, currency)}
+        {r.countedFiatMarket != null && r.valueFiatMarket != null && r.countedFiatMarket < r.valueFiatMarket - 0.005 && (
+          <div className="text-[11px] font-normal text-slate-500">counted in total: {money(r.countedFiatMarket, currency)}</div>
+        )}
+      </td>
       {currency === "UAH" && <td className="py-3 pr-4 text-right tabular-nums text-slate-700">{money(r.valueFiatNbu, currency)}</td>}
       <td className="py-3 text-right tabular-nums text-slate-700">
         {money(r.realisableFiat, currency)}
