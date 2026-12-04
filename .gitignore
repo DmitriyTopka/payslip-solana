@@ -43,3 +43,6 @@ next-env.d.ts
 # local cache
 /.cache/
 !.env.example
+
+# coordinator voice notes, not part of the project
+voice_tmp/
