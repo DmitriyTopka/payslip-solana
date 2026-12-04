@@ -3,7 +3,7 @@
 // so the same request always covers the same transactions.
 import { orderTokenAccounts, parseTokenAccounts, type TokenAccountInfo } from "./accounts";
 import { Budget, BudgetError } from "./budget";
-import { cachedJson, FOREVER, snapshotGet, snapshotSet } from "./http";
+import { cachedJson, FOREVER, maskKey, snapshotGet, snapshotSet } from "./http";
 import { incomingFromTx, type ParsedTx } from "./incomeRule";
 import { invoiceRef, invoicesIn, invoiceStatus, USDC_MINT, type InvoiceStatus } from "./invoice";
 import { ClientBusy, JobsBusy, runWorkers, startOrJoin } from "./jobs";
@@ -12,16 +12,21 @@ import type { IncomingTransfer } from "./types";
 export { incomingFromTx, SOL_MINT } from "./incomeRule";
 
 const MAINNET_BETA = "https://api.mainnet-beta.solana.com";
-const RPC = () => process.env.SOLANA_RPC || "https://solana-rpc.publicnode.com";
+// Helius, when HELIUS_API_KEY is set: one fast archival source for history and transactions. The
+// URL carries the key, so it is built here and never logged (lib/http masks api-key everywhere).
+const HELIUS = () => (process.env.HELIUS_API_KEY ? `https://mainnet.helius-rpc.com/?api-key=${process.env.HELIUS_API_KEY}` : null);
+const RPC = () => process.env.SOLANA_RPC || HELIUS() || "https://solana-rpc.publicnode.com";
 // publicnode blocks getTokenAccountsByOwner, so that one call can go to a second endpoint.
 const RPC_ACCOUNTS = () => process.env.SOLANA_RPC_ACCOUNTS || MAINNET_BETA;
 // publicnode keeps only about two days of signatures and transactions. The public mainnet-beta
 // endpoint keeps the full history, so signature lists and older transactions come from it.
-const RPC_HISTORY = () => process.env.SOLANA_RPC_HISTORY || MAINNET_BETA;
-const RPC_TX = () => process.env.SOLANA_RPC_TX || MAINNET_BETA;
-// The end of history is trusted only from an archival source.
+const RPC_HISTORY = () => process.env.SOLANA_RPC_HISTORY || HELIUS() || MAINNET_BETA;
+const RPC_TX = () => process.env.SOLANA_RPC_TX || HELIUS() || MAINNET_BETA;
+// The end of history is trusted only from an archival source (mainnet-beta and Helius keep it all).
 const HISTORY_ARCHIVAL = () =>
-  process.env.SOLANA_RPC_HISTORY_ARCHIVAL ? process.env.SOLANA_RPC_HISTORY_ARCHIVAL === "1" : RPC_HISTORY() === MAINNET_BETA;
+  process.env.SOLANA_RPC_HISTORY_ARCHIVAL
+    ? process.env.SOLANA_RPC_HISTORY_ARCHIVAL === "1"
+    : RPC_HISTORY() === MAINNET_BETA || RPC_HISTORY() === HELIUS();
 export const PAGE_SIZE = 100;
 export const MAX_PAGES = 3; // per address
 export const MAX_TX = 300;
@@ -109,7 +114,7 @@ type Snapshot = { sigs: { signature: string; blockTime: number }[]; truncated: b
 
 // Lists the covered transactions once and freezes the list (10 min for a period that ends now).
 export async function coveredSignatures(wallet: string, fromTs: number, toTs: number, budget: Budget): Promise<Snapshot> {
-  const name = `scan:v5:${RPC_HISTORY()}:${wallet}:${fromTs}:${toTs}`;
+  const name = `scan:v5:${maskKey(RPC_HISTORY())}:${wallet}:${fromTs}:${toTs}`;
   const live = toTs * 1000 > Date.now() - 3600_000;
   const snap = await snapshotGet<Snapshot>(name, live ? 10 * 60_000 : FOREVER);
   if (snap) return snap;

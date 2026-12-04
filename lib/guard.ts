@@ -1,7 +1,7 @@
 // Limits shared by the statement and the recheck API: requests per IP and minute, statements
 // per IP, and statements built at once across all clients. In memory, per server instance.
 import { BudgetError } from "./budget";
-import { HttpError } from "./http";
+import { HttpError, maskKey } from "./http";
 import { jobId, jobIds, MAX_PER_CLIENT, statementsOf } from "./jobs";
 
 export const ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -44,9 +44,10 @@ export function bad(message: string, status = 400) {
 // Our code logs only the error kind, status and source label: never the address, query, headers or API key.
 // The Next.js dev server (next dev) prints every request URL, address included; next start does not.
 export function safeLog(e: unknown) {
-  if (e instanceof HttpError) console.error(`request failed: HTTP ${e.status} ${e.where}`);
-  else if (e instanceof BudgetError) console.error(`request stopped: ${e.kind}`);
-  else console.error(`request failed: ${(e as Error)?.name ?? "Error"}`);
+  const log = (s: string) => console.error(maskKey(s)); // an api-key never reaches the log
+  if (e instanceof HttpError) log(`request failed: HTTP ${e.status} ${e.where}`);
+  else if (e instanceof BudgetError) log(`request stopped: ${e.kind}`);
+  else log(`request failed: ${(e as Error)?.name ?? "Error"}`);
 }
 
 // Admits one request for `statement` (a key from lib/jobs statementKey, or a recheck key).

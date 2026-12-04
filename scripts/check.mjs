@@ -1011,4 +1011,70 @@ test("request budget: child calls count against the parent, abort stops work", (
   });
 }
 
+// Helius: chosen when HELIUS_API_KEY is set, archival, rate limited, and its key never shows up.
+{
+  const { coveredSignatures } = await import("../lib/incoming.ts");
+  const http = await import("../lib/http.ts");
+  const { safeLog } = await import("../lib/guard.ts");
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  const realFetch = globalThis.fetch;
+  const fakeKey = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
+  const T0 = Date.UTC(2025, 10, 20) / 1000;
+  const heliusUrl = `https://mainnet.helius-rpc.com/?api-key=${fakeKey}`;
+  test("api-key is masked in URLs and texts; labels and errors never carry it", () => {
+    assert.equal(http.maskKey(heliusUrl), "https://mainnet.helius-rpc.com/?api-key=***");
+    assert.equal(http.maskKey(`scan:v5:${heliusUrl}:Wallet1:1:2`), "scan:v5:https://mainnet.helius-rpc.com/?api-key=***:Wallet1:1:2"); // the rest stays
+    assert.equal(http.sourceLabel(heliusUrl), "helius");
+    const err = new http.HttpError(429, heliusUrl);
+    assert.ok(!err.message.includes(fakeKey) && !String(err.stack).includes(fakeKey));
+    const lines = [];
+    const realError = console.error;
+    console.error = (...a) => lines.push(a.join(" "));
+    try {
+      safeLog(err);
+      safeLog(new Error(`boom ${heliusUrl}`));
+    } finally {
+      console.error = realError;
+    }
+    assert.equal(lines.length, 2);
+    assert.ok(lines.every((l) => !l.includes(fakeKey)), lines.join(" | "));
+  });
+
+  // With a key: signatures and transactions go to Helius, an empty page there is the real start of history.
+  process.env.HELIUS_API_KEY = fakeKey;
+  process.env.PAYSLIP_CACHE_DIR = mkdtempSync(path.join(tmpdir(), "payslip-helius-"));
+  const hosts = new Set();
+  globalThis.fetch = async (url, init) => {
+    hosts.add(new URL(url).host);
+    const { method, params } = JSON.parse(init.body);
+    const json = (result) => new Response(JSON.stringify({ result }), { status: 200 });
+    if (method === "getTokenAccountsByOwner") return json({ value: [] });
+    return json(params[1].before ? [] : [{ signature: "heliusSig".padEnd(88, "H"), blockTime: T0 + 500, err: null }]);
+  };
+  let snap;
+  try {
+    snap = await coveredSignatures("Helius".padEnd(43, "H"), T0, T0 + 86400, new Budget(50, 20_000));
+  } finally {
+    globalThis.fetch = realFetch;
+    delete process.env.HELIUS_API_KEY;
+  }
+  test("HELIUS_API_KEY set: Helius serves history and is archival (an empty page ends history)", () => {
+    assert.deepEqual([...hosts], ["mainnet.helius-rpc.com"]);
+    assert.equal(snap.truncated, false);
+    assert.equal(snap.listedFrom, T0);
+    assert.deepEqual(snap.reasons, []);
+  });
+
+  // 8 requests per second for the whole server: 26 tokens take about 3 s (2 at once, then 8 per second).
+  await new Promise((r) => setTimeout(r, 300)); // let the bucket fill up to its burst of 2
+  const t0 = Date.now();
+  await Promise.all(Array.from({ length: 26 }, () => http.takeToken()));
+  const took = Date.now() - t0;
+  test("Helius token bucket: 8 requests per second shared by every caller, bursts of 2", () => {
+    assert.ok(took >= 2800 && took < 4500, `took ${took} ms`);
+  });
+}
+
 console.log(`\n${passed} checks passed`);

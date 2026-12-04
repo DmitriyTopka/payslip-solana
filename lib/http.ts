@@ -37,16 +37,44 @@ function hostGapMs(host: string): number {
   if (host === "api.mainnet-beta.solana.com") return 250; // public limit is 40 calls per 10 s per method
   return 120; // Solana RPC
 }
+
+// Helius free plan: 10 requests per second for the whole key. One token bucket for the whole
+// server (every job and request shares it): 8 per second, bursts of 2 at most, so no one-second
+// window sees more than 10.
+export const HELIUS_HOST = "mainnet.helius-rpc.com";
+export const HELIUS_RPS = 8;
+const HELIUS_BURST = 2;
+const bucket = { tokens: HELIUS_BURST, at: Date.now() };
+export async function takeToken(rps = HELIUS_RPS, now = () => Date.now()): Promise<void> {
+  for (;;) {
+    const t = now();
+    bucket.tokens = Math.min(HELIUS_BURST, bucket.tokens + ((t - bucket.at) / 1000) * rps);
+    bucket.at = t;
+    if (bucket.tokens >= 1) {
+      bucket.tokens -= 1;
+      return;
+    }
+    await sleep(Math.ceil(((1 - bucket.tokens) / rps) * 1000));
+  }
+}
+
 const nextSlot = new Map<string, number>();
 async function pace(host: string) {
+  if (host === HELIUS_HOST) return takeToken();
   const now = Date.now();
   const at = Math.max(now, nextSlot.get(host) ?? 0);
   nextSlot.set(host, at + hostGapMs(host));
   if (at > now) await sleep(at - now);
 }
 
+// Any api-key in a URL or a text, replaced by ***. Used for cache keys and anything that may be logged.
+export function maskKey(s: string): string {
+  return s.replace(/(api[-_]?key=)[A-Za-z0-9_-]+/gi, "$1***");
+}
+
+// The key is masked out of the cache key: entries survive a key change and never depend on it.
 function keyOf(url: string, body?: string) {
-  return createHash("sha1").update(url + "\n" + (body ?? "")).digest("hex");
+  return createHash("sha1").update(maskKey(url) + "\n" + (body ?? "")).digest("hex");
 }
 
 async function diskGet(k: string, ttlMs: number) {
@@ -79,6 +107,7 @@ async function diskSet(k: string, entry: { t: number; data: unknown }) {
 // Static source label only: never URL, path, query or headers (some RPC URLs carry a key in the path).
 export function sourceLabel(url: string): string {
   const host = new URL(url).host;
+  if (host === HELIUS_HOST) return "helius";
   if (host === "api.geckoterminal.com" || url.includes("/api/v3/onchain/")) return "geckoterminal";
   if (host.endsWith("coingecko.com")) return "coingecko";
   if (host === "bank.gov.ua") return "nbu";
@@ -137,6 +166,7 @@ export async function snapshotSet(name: string, data: unknown) {
 // Adaptive concurrency for the public mainnet-beta RPC: halve on 429/413, grow slowly on success.
 const ADAPTIVE: Record<string, { level: number; min: number; max: number }> = {
   "api.mainnet-beta.solana.com": { level: 12, min: 2, max: 16 },
+  [HELIUS_HOST]: { level: 8, min: 2, max: 8 },
 };
 const active = new Map<string, number>();
 const waiters = new Map<string, (() => void)[]>();
@@ -159,6 +189,21 @@ function release(host: string, outcome: "ok" | "limited" | "other") {
 
 // Debug counters (no URLs): PAYSLIP_DEBUG_HTTP=1 prints a line per non-200 answer.
 const DEBUG = process.env.PAYSLIP_DEBUG_HTTP === "1";
+// PAYSLIP_COUNT_FILE=<path>: calls counted by source, RPC method and status (no URL, no key),
+// written to that file once a second. Used to measure the cost of one statement.
+const COUNT_FILE = process.env.PAYSLIP_COUNT_FILE;
+const counts: Record<string, number> = {};
+let countTimer: ReturnType<typeof setInterval> | null = null;
+function count(url: string, body: string | undefined, status: number | string) {
+  if (!COUNT_FILE) return;
+  let method = "GET";
+  try {
+    if (body) method = JSON.parse(body).method ?? "POST";
+  } catch {}
+  const k = `${sourceLabel(url)} ${method} ${status}`;
+  counts[k] = (counts[k] ?? 0) + 1;
+  countTimer ??= setInterval(() => void writeFile(COUNT_FILE, JSON.stringify(counts, null, 1)).catch(() => {}), 1000);
+}
 
 const inflight = new Map<string, Promise<unknown>>();
 export const inflightCount = () => inflight.size;
@@ -249,13 +294,15 @@ async function attempt<T>(url: string, k: string, opts: Opts, i: number, left: (
       signal: timeout,
     });
   } catch {
-    if (DEBUG) console.log(`http ${sourceLabel(url)} timeout`);
+    count(url, opts.body, "timeout");
+    if (DEBUG) console.log(maskKey(`http ${sourceLabel(url)} timeout`));
     if (left() > 2000) return { done: false, backoffMs: 1000 * (i + 1) };
     throw new HttpError(408, url);
   }
+  count(url, opts.body, r.status);
   if (r.status === 429 || r.status === 413 || r.status >= 500) {
     mark(r.status === 429 || r.status === 413 ? "limited" : "other");
-    if (DEBUG) console.log(`http ${sourceLabel(url)} ${r.status}`);
+    if (DEBUG) console.log(maskKey(`http ${sourceLabel(url)} ${r.status}`));
     const ra = Number(r.headers.get("retry-after"));
     const wait = Math.min(ra > 0 ? ra * 1000 : 2000 * (i + 1), 15000);
     // Never sleep past the shared deadline: report the source as unavailable instead.
