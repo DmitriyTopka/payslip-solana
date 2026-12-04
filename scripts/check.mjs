@@ -326,6 +326,44 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.ok(changed.reasons.includes("amount on chain is 40, link says 140"), changed.reasons.join("; "));
     assert.equal(st.compareTotals(c, [changed]).ok, true); // totals come from rechecked values, which still match
   });
+
+  // Security review: shared period check, repeated rows, rows outside the signed period.
+  const { periodError } = await import("../lib/guard.ts");
+  test("period check is shared: bad dates, a future end and periods over 366 days are refused", () => {
+    assert.equal(periodError("2025-11-19", "2025-11-21", "2026-12-04"), null);
+    assert.match(periodError("2025-13-01", "2025-11-21", "2026-12-04"), /Dates must look like/);
+    assert.match(periodError("2025-11-19", "abcd-ef-gh", "2026-12-04"), /Dates must look like/);
+    assert.match(periodError("2026-12-01", "2026-12-05", "2026-12-04"), /future/);
+    assert.match(periodError("2024-01-01", "2025-11-21", "2026-12-04"), /one year/);
+    assert.match(periodError("2025-11-22", "2025-11-21", "2026-12-04"), /after the end/);
+  });
+  const { POST } = await import("../app/api/recheck/route.ts");
+  const post = (body) => POST(new Request("http://x/api/recheck", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
+  const goodSig = "5".repeat(88);
+  const rowA = { signature: goodSig, mint: fx.usdc, ts: T };
+  const base = { address: c.wallet, currency: "UAH", rows: [rowA] };
+  const rFuture = await post({ ...base, from: "2025-11-19", to: "2999-01-01" });
+  const rLong = await post({ ...base, from: "2023-01-01", to: "2025-11-21" });
+  const rNaN = await post({ ...base, from: "2025-13-01", to: "2025-11-21" });
+  const rDup = await post({ ...base, from: "2025-11-19", to: "2025-11-21", rows: [rowA, { ...rowA }] });
+  test("recheck API refuses bad periods and repeated rows with 400", () => {
+    for (const r of [rFuture, rLong, rNaN, rDup]) assert.equal(r.status, 400);
+  });
+  const dupC = JSON.parse(JSON.stringify(c));
+  dupC.rows = [c.rows[0], { ...c.rows[0] }];
+  dupC.totals.market = (Number(c.totals.market) * 2).toFixed(2);
+  const dupChecks = st.checkRows(dupC, [fresh.rows[0], fresh.rows[0]]);
+  const outside = JSON.parse(JSON.stringify(c));
+  outside.to = "2025-11-19"; // the payment at T (20.11) is now after the signed period
+  const outChecks = st.checkRows(outside, fresh.rows);
+  test("a repeated row fails as 'row repeats'; a transaction outside the signed period fails", () => {
+    assert.equal(dupChecks[0].ok, true);
+    assert.equal(dupChecks[1].ok, false);
+    assert.equal(dupChecks[1].reasons[0], "row repeats");
+    assert.equal(outChecks[0].ok, false);
+    assert.equal(outChecks[0].reasons[0], "outside the signed period");
+    assert.ok(st.checkRows(c, fresh.rows).every((k) => k.ok));
+  });
 }
 
 // Review findings: background jobs, worker cancellation, shared in-flight calls.
