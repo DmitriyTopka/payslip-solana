@@ -6,6 +6,7 @@ import { incomingFromTx, SOL_MINT } from "../lib/incomeRule.ts";
 import { exclusionReason, historyFromCandles, noPoolReason, rowWarnings } from "../lib/spam.ts";
 import { realisableUsd } from "../lib/realisable.ts";
 import { orderTokenAccounts } from "../lib/accounts.ts";
+import { SERIES_COINS, SOL_MINT as SOL } from "../lib/stables.ts";
 import { Budget, BudgetError } from "../lib/budget.ts";
 
 const fx = JSON.parse(readFileSync(new URL("./fixtures/transactions.json", import.meta.url), "utf8"));
@@ -110,6 +111,10 @@ test("token accounts: stablecoins first, then larger balances, empty accounts la
   ]).map((a) => a.pubkey);
   assert.deepEqual(order, ["usdc", "usdt", "bonk-big", "bonk-small", "empty-usdc", "empty-x"]);
 });
+test("SOL is priced from CoinGecko solana, never from a pool", () => {
+  assert.equal(SERIES_COINS[SOL], "solana");
+  assert.equal(SOL, SOL_MINT);
+});
 test("low trust score warns but does not exclude", () => {
   assert.match(rowWarnings(12)[0], /Low trust score/);
   assert.deepEqual(rowWarnings(55), []);
@@ -162,7 +167,11 @@ test("request budget: child calls count against the parent, abort stops work", (
     if (init?.body) {
       const { method } = JSON.parse(init.body);
       if (method === "getTokenAccountsByOwner") return json({ result: { value: [] } });
-      if (method === "getSignaturesForAddress") return json({ result: [{ signature: tx.transaction.signatures[0], blockTime: T, err: null }] });
+      if (method === "getSignaturesForAddress") {
+        const { params } = JSON.parse(init.body);
+        // one short page, then an empty page: the end of what this source has
+        return json({ result: params[1]?.before ? [] : [{ signature: tx.transaction.signatures[0], blockTime: T, err: null }] });
+      }
       if (method === "getTransaction") return json({ result: { ...tx, blockTime: T } });
     }
     if (u.includes("geckoterminal") || u.includes("/onchain/")) {
@@ -210,6 +219,20 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(first.totals.market, Math.round(40 * 0.9998 * (41.2 / 0.9998) * 100) / 100); // depeg counted once
     const strip = (p) => ({ ...p, generatedAt: null });
     assert.deepEqual(strip(again), strip(first));
+  });
+
+  // Same short history from a source that is not archival: the statement must say history is missing.
+  process.env.SOLANA_RPC_HISTORY = "https://pruned-rpc.example.invalid";
+  const vh = variant("hist");
+  const pruned = await run(mock(vh.tx, "ok"), vh.wallet);
+  delete process.env.SOLANA_RPC_HISTORY;
+  test("short history from a pruned source is flagged, not taken as complete", () => {
+    assert.equal(first.scan.truncated, false); // archival source, empty page after the last: complete
+    assert.equal(pruned.status, "ready");
+    assert.equal(pruned.scan.truncated, true);
+    assert.equal(pruned.totals.marketIncomplete, true);
+    assert.ok(pruned.scan.reasons.some((r) => /History before 20\.11 is not available from this data source/.test(r)), pruned.scan.reasons.join("; "));
+    assert.equal(pruned.scan.coverage.count, 1);
   });
 
   const v404 = variant("404", "Mint404");

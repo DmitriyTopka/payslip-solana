@@ -208,17 +208,22 @@ export default function Statement({ demoWallet }: { demoWallet?: string | null }
         <section className="mt-8">
           <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="text-lg font-semibold text-slate-900">
-              Statement {data.from} to {data.to}
+              Requested period {data.from} to {data.to}
             </h2>
             <p className="font-mono text-xs text-slate-500">{data.address}</p>
           </div>
 
-          {data.scan.truncated && data.scan.coverage && (
-            <p className="mb-3 rounded-lg bg-amber-50 px-4 py-2 text-xs text-amber-800">
-              Covers {fmtShort(data.scan.coverage.from)} to {fmtShort(data.scan.coverage.to)} UTC, the {data.scan.coverage.count} newest transactions. Narrow the period to cover the rest.
-              {data.scan.reasons.length > 0 && <> {data.scan.reasons.join(". ")}.</>}
-            </p>
-          )}
+          <p className={`mb-3 rounded-lg px-4 py-2 text-xs ${data.scan.truncated ? "bg-amber-50 text-amber-800" : "bg-slate-100 text-slate-600"}`}>
+            {data.scan.coverage ? (
+              <>
+                Covers {fmtShort(data.scan.coverage.from)} to {fmtShort(data.scan.coverage.to)} UTC, {data.scan.truncated ? `the ${data.scan.coverage.count} newest transactions` : `all ${data.scan.coverage.count} transactions of the period`}.
+                {data.scan.truncated && " Narrow the period to cover the rest."}
+              </>
+            ) : (
+              <>No transactions found in this period{data.scan.truncated ? " from this data source" : ""}.</>
+            )}
+            {data.scan.reasons.length > 0 && <> {data.scan.reasons.join(". ")}.</>}
+          </p>
           <div className="mb-6 grid gap-3 sm:grid-cols-3">
             <Total label="Total at market rate" help="market" value={money(data.totals.market, cur)} hint={[
                 `${data.totals.counts.ok} payments, CoinGecko USD to ${cur}.`,
@@ -274,7 +279,7 @@ export default function Statement({ demoWallet }: { demoWallet?: string | null }
 
           {data.scan.rowLimitHit && (
             <p className="mt-4 text-xs text-amber-700">
-              Only the first {data.totals.counts.ok} priced payments in tokens other than USDC and USDT are counted. Narrow the period to price the rest.
+              Only the first {data.totals.counts.ok} priced payments in tokens other than USDC, USDT and SOL are counted. Narrow the period to price the rest.
             </p>
           )}
 
