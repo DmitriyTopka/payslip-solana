@@ -1,4 +1,4 @@
-import { admit, aborted, ADDRESS, bad, clientIp, DATE, safeLog } from "@/lib/guard";
+import { admit, aborted, ADDRESS, bad, clientIp, periodError, safeLog } from "@/lib/guard";
 import { statementKey } from "@/lib/jobs";
 import { buildPayslip } from "@/lib/payslip";
 import { CURRENCIES, type Currency } from "@/lib/types";
@@ -14,10 +14,8 @@ export async function GET(req: Request) {
   const currency = (q.get("currency") || "UAH").toUpperCase() as Currency;
 
   if (!ADDRESS.test(address)) return bad("That does not look like a Solana wallet address.");
-  if (!DATE.test(from) || !DATE.test(to) || Number.isNaN(Date.parse(from)) || Number.isNaN(Date.parse(to))) return bad("Dates must look like 2026-11-30.");
-  if (from > to) return bad("The start date is after the end date.");
-  if (to > today) return bad("The end date is in the future.");
-  if ((Date.parse(to) - Date.parse(from)) / 86400_000 > 366) return bad("Pick a period of one year or less.");
+  const periodBad = periodError(from, to, today);
+  if (periodBad) return bad(periodBad);
   if (!CURRENCIES.includes(currency)) return bad(`Currency must be one of ${CURRENCIES.join(", ")}.`);
   const ip = clientIp(req);
   if (!ip) return bad("Could not identify the client.");
