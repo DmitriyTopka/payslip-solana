@@ -246,4 +246,85 @@ test("request budget: child calls count against the parent, abort stops work", (
   });
 }
 
+// Review findings: background jobs, worker cancellation, shared in-flight calls.
+{
+  const jobs = await import("../lib/jobs.ts");
+  const never = (signal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("cancelled"))));
+  const t0 = 1_000_000;
+  const a1 = jobs.startOrJoin("ipA", "k1", never, t0);
+  const a1again = jobs.startOrJoin("ipA", "k1", never, t0 + 1000);
+  const b1 = jobs.startOrJoin("ipB", "k1", never, t0); // same key, other client: its own job
+  const a2 = jobs.startOrJoin("ipA", "k2", never, t0 + 2000); // new period from the same client
+  jobs.startOrJoin("ipC", "k1", never, t0);
+  let busy = null;
+  try {
+    jobs.startOrJoin("ipD", "k1", never, t0);
+  } catch (e) {
+    busy = e;
+  }
+  jobs.reapStale(t0 + 2000 + jobs.STALE_MS + 1); // nobody polled for 90 s
+  await Promise.allSettled([a1.done, a2.done, b1.done]);
+  await new Promise((r) => setTimeout(r, 0));
+  test("jobs: one per client, a new request cancels the old one, the global cap holds, unpolled jobs are cancelled after 90 s", () => {
+    assert.equal(a1, a1again);
+    assert.notEqual(a1, b1);
+    assert.equal(a1.ctrl.signal.aborted, true); // replaced by k2
+    assert.ok(busy instanceof jobs.JobsBusy);
+    assert.equal(a2.ctrl.signal.aborted, true); // reaped
+    assert.equal(b1.ctrl.signal.aborted, true);
+    assert.equal(jobs.jobCount(), 0);
+  });
+
+  // Worker 1 fails at once; the others must stop, and the promise settles only when all have stopped.
+  const started = [];
+  let stillRunning = 0;
+  let settledWhileRunning = null;
+  const p = jobs
+    .runWorkers([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 3, new AbortController().signal, async (item, signal) => {
+      started.push(item);
+      if (item === 1) throw new Error("fatal");
+      stillRunning++;
+      await new Promise((r) => setTimeout(r, 30));
+      stillRunning--;
+      if (signal.aborted) return;
+    })
+    .catch((e) => {
+      settledWhileRunning = stillRunning;
+      return e;
+    });
+  const err = await p;
+  test("workers: the first fatal error stops all workers, the job settles only after every worker stopped", () => {
+    assert.equal(err.message, "fatal");
+    assert.equal(settledWhileRunning, 0);
+    assert.ok(started.length <= 3, `started ${started.join(",")}`); // no new items after the failure
+  });
+
+  // Shared in-flight call: the first caller cancels, the second still gets the answer; one fetch, each pays one call.
+  const { cachedJson } = await import("../lib/http.ts");
+  const realFetch = globalThis.fetch;
+  let fetches = 0;
+  globalThis.fetch = async () => {
+    fetches++;
+    await new Promise((r) => setTimeout(r, 50));
+    return new Response(JSON.stringify({ ok: 1 }), { status: 200 });
+  };
+  const c1 = new AbortController();
+  const b1x = new Budget(10, 10_000, c1.signal);
+  const b2x = new Budget(10, 10_000);
+  const url = "https://example.invalid/shared-" + Date.now();
+  const r1 = cachedJson(url, { ttlMs: 1000, budget: b1x }).catch((e) => e);
+  const r2 = cachedJson(url, { ttlMs: 1000, budget: b2x });
+  await new Promise((r) => setTimeout(r, 10)); // both callers are waiting on the shared fetch
+  c1.abort();
+  const [e1, v2] = await Promise.all([r1, r2]);
+  globalThis.fetch = realFetch;
+  test("in-flight sharing: the first caller giving up does not fail the second, one fetch, each caller pays one call", () => {
+    assert.ok(e1 instanceof BudgetError && e1.kind === "aborted");
+    assert.deepEqual(v2, { ok: 1 });
+    assert.equal(fetches, 1);
+    assert.equal(b1x.calls, 1);
+    assert.equal(b2x.calls, 1);
+  });
+}
+
 console.log(`\n${passed} checks passed`);
