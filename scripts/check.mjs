@@ -251,27 +251,36 @@ test("request budget: child calls count against the parent, abort stops work", (
   const jobs = await import("../lib/jobs.ts");
   const never = (signal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("cancelled"))));
   const t0 = 1_000_000;
-  const a1 = jobs.startOrJoin("ipA", "k1", never, t0);
-  const a1again = jobs.startOrJoin("ipA", "k1", never, t0 + 1000);
-  const b1 = jobs.startOrJoin("ipB", "k1", never, t0); // same key, other client: its own job
-  const a2 = jobs.startOrJoin("ipA", "k2", never, t0 + 2000); // new period from the same client
-  jobs.startOrJoin("ipC", "k1", never, t0);
+  const a1 = jobs.startOrJoin("ipA", "s1", "k1", never, t0);
+  const a1again = jobs.startOrJoin("ipA", "s1", "k1", never, t0 + 1000);
+  const a2 = jobs.startOrJoin("ipA", "s2", "k1", never, t0 + 2000); // a neighbour behind the same NAT
+  let clientBusy = null;
+  try {
+    jobs.startOrJoin("ipA", "s3", "k1", never, t0); // a third statement from the same IP
+  } catch (e) {
+    clientBusy = e;
+  }
+  const b1 = jobs.startOrJoin("ipB", "s1", "k1", never, t0);
   let busy = null;
   try {
-    jobs.startOrJoin("ipD", "k1", never, t0);
+    jobs.startOrJoin("ipC", "s1", "k1", never, t0);
   } catch (e) {
     busy = e;
   }
-  jobs.reapStale(t0 + 2000 + jobs.STALE_MS + 1); // nobody polled for 90 s
-  await Promise.allSettled([a1.done, a2.done, b1.done]);
+  const a1aborted = a1.ctrl.signal.aborted;
+  const a1new = jobs.startOrJoin("ipA", "s1", "k2", never, t0 + 3000); // same statement, newer frozen list
+  jobs.reapStale(t0 + 3000 + jobs.STALE_MS + 1); // nobody polled for 90 s
+  await Promise.allSettled([a1.done, a1new.done, a2.done, b1.done]);
   await new Promise((r) => setTimeout(r, 0));
-  test("jobs: one per client, a new request cancels the old one, the global cap holds, unpolled jobs are cancelled after 90 s", () => {
+  test("jobs: one per statement, two statements per IP side by side, a third gets 'busy', none cancels another; unpolled jobs are cancelled after 90 s", () => {
     assert.equal(a1, a1again);
-    assert.notEqual(a1, b1);
-    assert.equal(a1.ctrl.signal.aborted, true); // replaced by k2
+    assert.equal(a1aborted, false); // the neighbour's statement did not cancel it
+    assert.ok(clientBusy instanceof jobs.ClientBusy);
     assert.ok(busy instanceof jobs.JobsBusy);
+    assert.equal(a1.ctrl.signal.aborted, true); // replaced by the same statement's newer list
     assert.equal(a2.ctrl.signal.aborted, true); // reaped
     assert.equal(b1.ctrl.signal.aborted, true);
+    assert.equal(a1new.ctrl.signal.aborted, true);
     assert.equal(jobs.jobCount(), 0);
   });
 
@@ -324,6 +333,51 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(fetches, 1);
     assert.equal(b1x.calls, 1);
     assert.equal(b2x.calls, 1);
+  });
+}
+
+// Page cap is handed out in address order: a mocked RPC with different delays gives the same coverage twice.
+{
+  const { coveredSignatures } = await import("../lib/incoming.ts");
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  const realFetch = globalThis.fetch;
+  const T0 = Date.UTC(2025, 10, 20) / 1000;
+  const coverage = async (run, slowFirst) => {
+    process.env.PAYSLIP_CACHE_DIR = mkdtempSync(path.join(tmpdir(), "payslip-pages-"));
+    const wallet = ("Pages" + run).padEnd(43, "P");
+    const accts = Array.from({ length: 20 }, (_, i) => ({ pubkey: `acct${String(i).padStart(2, "0")}-${run}`, account: { data: { parsed: { info: { mint: "M", tokenAmount: { uiAmountString: String(100 - i) } } } } } }));
+    globalThis.fetch = async (_url, init) => {
+      const { method, params } = JSON.parse(init.body);
+      const json = (result) => new Response(JSON.stringify({ result }), { status: 200 });
+      if (method === "getTokenAccountsByOwner") return json(params[1].programId.startsWith("Tokenkeg") ? { value: accts } : { value: [] });
+      const addr = params[0];
+      const idx = addr === wallet ? 20 : Number(addr.slice(4, 6));
+      // Different speed per address and per run: run 1 favours early accounts, run 2 late ones.
+      // Later pages and later accounts are made newest, so which pages count decides the newest 300.
+      await new Promise((r) => setTimeout(r, slowFirst ? (20 - idx) * 3 : idx * 3));
+      const page = params[1].before ? Number(params[1].before.split(":")[1]) + 1 : 0;
+      const name = addr === wallet ? "wallet" : addr.slice(0, 6);
+      return json(Array.from({ length: 100 }, (_, k) => ({ signature: `${name}:${page}:${k}`, blockTime: T0 + 1000 + page * 10000 + idx * 100 - k, err: null })));
+    };
+    try {
+      const snap = await coveredSignatures(wallet, T0, T0 + 86400, new Budget(500, 60_000));
+      return { sigs: snap.sigs.map((x) => x.signature).sort(), truncated: snap.truncated, reasons: snap.reasons };
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  };
+  const c1 = await coverage(1, true);
+  const c2 = await coverage(2, false);
+  test("page cap is shared in address order: different RPC delays give the same coverage", () => {
+    assert.equal(c1.sigs.length, 300);
+    assert.deepEqual(c1.sigs, c2.sigs);
+    assert.deepEqual(c1.reasons, c2.reasons);
+    assert.equal(c1.truncated, true);
+    // In address order: wallet and acct00..acct11 get 3 pages each, acct12 one, the rest none.
+    assert.ok(c1.sigs.includes("acct11:2:0") && !c1.sigs.some((x) => /^acct1[2-9]/.test(x)), c1.sigs.slice(0, 3).join(","));
+    assert.ok(c1.reasons.includes("Too many token accounts to read in one statement"));
   });
 }
 
