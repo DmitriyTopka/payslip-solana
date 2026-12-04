@@ -24,6 +24,7 @@ const HISTORY_ARCHIVAL = () =>
 export const PAGE_SIZE = 100;
 export const MAX_PAGES = 3; // per address
 export const MAX_TX = 300;
+const LIST_PARALLEL = 8; // addresses listed at once
 export const MAX_TOTAL_PAGES = 40; // signature pages per statement, wallet and token accounts together
 const TOKEN_PROGRAMS = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"];
 const ACCOUNT_LOOKUPS = TOKEN_PROGRAMS.length * 2; // two programs, primary RPC plus fallback
@@ -56,7 +57,7 @@ async function signaturesOf(addr: string, fromTs: number, toTs: number, budget: 
     const page = await rpc<SigInfo[]>(
       "getSignaturesForAddress",
       [addr, { limit: PAGE_SIZE, ...(before ? { before } : {}) }],
-      before ? 10 * 60_000 : 60_000,
+      10 * 60_000, // as long as the frozen list lives; a shorter life made long listings start over
       budget,
       RPC_HISTORY(),
     );
@@ -113,19 +114,29 @@ async function coveredSignatures(wallet: string, fromTs: number, toTs: number, b
   const bySig = new Map<string, SigInfo>();
   let skipped = 0;
   let historyFrom: number | null = null; // latest "history starts here" among incomplete addresses
-  for (const a of addrs) {
-    try {
-      const { sigs, complete, oldestSeen } = await signaturesOf(a, fromTs, toTs, budget, pages);
+  // Addresses in batches, in order: a page of mainnet-beta takes about 6 s, one by one a wallet
+  // with 20 token accounts needed two minutes just to list. The page cap still cuts the tail.
+  for (let i = 0; i < addrs.length; i += LIST_PARALLEL) {
+    if (pages.n >= MAX_TOTAL_PAGES) {
+      truncated = true; // addresses left unread
+      break;
+    }
+    const batch = addrs.slice(i, i + LIST_PARALLEL);
+    const results = await Promise.allSettled(batch.map((a) => signaturesOf(a, fromTs, toTs, budget, pages)));
+    results.forEach((r, j) => {
+      if (r.status === "rejected") {
+        if (!(r.reason instanceof RpcError) || batch[j] === wallet) throw r.reason;
+        skipped++;
+        truncated = true;
+        return;
+      }
+      const { sigs, complete, oldestSeen } = r.value;
       if (!complete) {
         truncated = true;
         if (oldestSeen != null && oldestSeen > fromTs) historyFrom = Math.max(historyFrom ?? 0, oldestSeen);
       }
       for (const s of sigs) bySig.set(s.signature, s);
-    } catch (e) {
-      if (!(e instanceof RpcError) || a === wallet) throw e;
-      skipped++;
-      truncated = true;
-    }
+    });
   }
   if (historyFrom != null) reasons.push(`History before ${ddmm(historyFrom)} is not available from this data source`);
   if (skipped) reasons.push(`${skipped} token ${skipped === 1 ? "account" : "accounts"} could not be read`);
