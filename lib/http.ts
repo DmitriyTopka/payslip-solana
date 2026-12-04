@@ -139,6 +139,50 @@ export class HttpError extends Error {
   }
 }
 
+// An answer larger than the cap was cut off while it streamed in. Not transient: the same call
+// would be as large again, so the caller treats the data as unavailable.
+export class TooLargeError extends Error {
+  where: string;
+  constructor(url: string) {
+    super(`answer from ${sourceLabel(url)} over ${MAX_BODY_BYTES} bytes`);
+    this.where = sourceLabel(url);
+  }
+}
+
+// Largest answer read from any source. A page of 1000 signatures is about 0.3 MB; the token
+// accounts of an exchange wallet ran to 845 MB in jsonParsed.
+export const MAX_BODY_BYTES = Number(process.env.PAYSLIP_MAX_BODY_BYTES) || 32 * 1024 * 1024;
+
+// Reads the body as a stream and cancels it as soon as it passes `max` bytes.
+async function readCapped(r: Response, url: string, max = MAX_BODY_BYTES): Promise<unknown> {
+  const declared = Number(r.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > max) {
+    await r.body?.cancel().catch(() => {});
+    throw new TooLargeError(url);
+  }
+  if (!r.body) return JSON.parse(await r.text());
+  const reader = r.body.getReader();
+  const parts: Uint8Array[] = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.length;
+    if (n > max) {
+      await reader.cancel().catch(() => {});
+      throw new TooLargeError(url);
+    }
+    parts.push(value);
+  }
+  const all = new Uint8Array(n);
+  let o = 0;
+  for (const p of parts) {
+    all.set(p, o);
+    o += p.length;
+  }
+  return JSON.parse(new TextDecoder().decode(all));
+}
+
 type Opts = { ttlMs: number; headers?: Record<string, string>; body?: string; cacheNull?: boolean; budget?: Budget; noStore?: boolean };
 
 const NOT_FOUND_TTL_MS = 3600_000; // a 404 may turn into data later
@@ -330,7 +374,15 @@ async function attempt<T>(url: string, k: string, opts: Opts, i: number, left: (
     return { done: true, value: null as T };
   }
   if (!r.ok) throw new HttpError(r.status, url);
-  const data = await r.json();
+  let data: unknown;
+  try {
+    data = await readCapped(r, url); // the 10 s timeout covers the body too
+  } catch (e) {
+    if (e instanceof TooLargeError) throw e;
+    count(url, opts.body, "timeout");
+    if (left() > 2000) return { done: false, backoffMs: 1000 * (i + 1) };
+    throw new HttpError(408, url); // a body cut by the timeout or the network: transient
+  }
   mark("ok");
   if (!opts.noStore) await writeCache(k, data);
   return { done: true, value: data as T };

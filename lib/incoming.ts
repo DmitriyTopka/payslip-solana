@@ -1,9 +1,9 @@
 // Incoming payments of a wallet for a period, read from Solana RPC.
 // Coverage is fixed by count (newest MAX_TX transactions of the period), not by time,
 // so the same request always covers the same transactions.
-import { orderTokenAccounts, parseTokenAccounts, type TokenAccountInfo } from "./accounts";
+import { ACCOUNT_SLICE, orderTokenAccounts, parseTokenAccounts, type TokenAccountInfo } from "./accounts";
 import { Budget, BudgetError } from "./budget";
-import { cachedJson, cachedRpcBatch, FOREVER, maskKey, snapshotGet, snapshotSet } from "./http";
+import { cachedJson, cachedRpcBatch, FOREVER, maskKey, snapshotGet, snapshotSet, TooLargeError } from "./http";
 import { incomingFromTx, type ParsedTx } from "./incomeRule";
 import { invoiceRef, invoicesIn, invoiceStatus, paidForInvoice, USDC_DP, USDC_MINT, type InvoiceStatus } from "./invoice";
 import { ClientBusy, JobsBusy, runWorkers, startOrJoin } from "./jobs";
@@ -133,11 +133,11 @@ const ddmm = (ts: number) => {
 // hole that no time bounds, e.g. token accounts that could not be listed). When a listing stops at
 // block time t, other transactions of that same second may be unseen, so every transaction at t
 // and older is dropped and listedFrom is t + 1: the statement covers exactly what it promises.
-type Snapshot = { sigs: { signature: string; blockTime: number }[]; truncated: boolean; reasons: string[]; takenAt: number; listedFrom: number | null; narrow: boolean };
+type Snapshot = { sigs: { signature: string; blockTime: number }[]; truncated: boolean; reasons: string[]; takenAt: number; listedFrom: number | null; narrow: boolean; unreached: boolean };
 
 // Lists the covered transactions once and freezes the list (10 min for a period that ends now).
 export async function coveredSignatures(wallet: string, fromTs: number, toTs: number, budget: Budget): Promise<Snapshot> {
-  const name = `scan:v7:${maskKey(RPC_HISTORY())}:${wallet}:${fromTs}:${toTs}`;
+  const name = `scan:v8:${maskKey(RPC_HISTORY())}:${wallet}:${fromTs}:${toTs}`;
   const live = toTs * 1000 > Date.now() - 3600_000;
   const snap = await snapshotGet<Snapshot>(name, live ? 10 * 60_000 : FOREVER);
   if (snap) return snap;
@@ -158,18 +158,22 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
     let lastErr: unknown = null;
     for (const url of [RPC(), RPC_ACCOUNTS()]) {
       try {
-        r = await rpc<TokenAccounts>("getTokenAccountsByOwner", [wallet, { programId }, { encoding: "jsonParsed" }], 10 * 60_000, lookups, url);
+        r = await rpc<TokenAccounts>("getTokenAccountsByOwner", [wallet, { programId }, { encoding: "base64", dataSlice: ACCOUNT_SLICE }], 10 * 60_000, lookups, url);
         break;
       } catch (e) {
+        if (e instanceof BudgetError && e.kind === "aborted") throw e; // the caller left
         lastErr = e;
+        if (e instanceof TooLargeError) break; // the other source would send as much
       }
     }
     if (r) accounts.push(...parseTokenAccounts(r.value));
-    else if (lastErr instanceof RpcError) {
+    else {
+      // Any failure here gives an honest partial statement (the wallet's own transfers), never an error.
       truncated = true;
       bound(null);
-      reasons.push("Token accounts could not be listed, only direct transfers to the wallet are included");
-    } else throw lastErr; // transient: the statement is retried
+      const why = lastErr instanceof TooLargeError ? "Too many token accounts to list" : "Token accounts could not be listed";
+      if (!reasons.some((x) => x.startsWith(why))) reasons.push(`${why}: only payments straight to the wallet are included`);
+    }
   }
   // Wallet first, then stablecoin and larger accounts; the page cap cuts the tail.
   const addrs = [wallet, ...orderTokenAccounts(accounts).map((a) => a.pubkey)];
@@ -298,7 +302,7 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
     listedFrom = Math.max(listedFrom!, boundary + 1);
     truncated = true; // older transactions of the period exist and are not listed
   }
-  const out: Snapshot = { sigs: kept.map((s) => ({ signature: s.signature, blockTime: s.blockTime ?? 0 })), truncated, reasons, takenAt: Math.floor(Date.now() / 1000), listedFrom, narrow: txCap || pageCap };
+  const out: Snapshot = { sigs: kept.map((s) => ({ signature: s.signature, blockTime: s.blockTime ?? 0 })), truncated, reasons, takenAt: Math.floor(Date.now() / 1000), listedFrom, narrow: txCap || pageCap, unreached: unreached > 0 };
   await snapshotSet(name, out);
   return out;
 }
@@ -345,10 +349,10 @@ const outOfBudget = (e: unknown) => e instanceof BudgetError && e.kind !== "abor
 async function usdcAccountsOf(owner: string, budget: Budget): Promise<string[] | null> {
   for (const url of [RPC(), RPC_ACCOUNTS()]) {
     try {
-      const r = await rpc<TokenAccounts>("getTokenAccountsByOwner", [owner, { mint: USDC_MINT }, { encoding: "jsonParsed" }], 60_000, budget, url);
+      const r = await rpc<TokenAccounts>("getTokenAccountsByOwner", [owner, { mint: USDC_MINT }, { encoding: "base64", dataSlice: { offset: 0, length: 0 } }], 60_000, budget, url);
       return r.value.map((v) => v.pubkey);
     } catch (e) {
-      if (outOfBudget(e)) return null;
+      if (outOfBudget(e) || e instanceof TooLargeError) return null;
       if (!(e instanceof RpcError)) throw e;
     }
   }
@@ -537,6 +541,7 @@ export async function fetchIncoming(wallet: string, fromTs: number, toTs: number
     transfers: out,
     signaturesScanned: snap.sigs.length,
     narrow: snap.narrow, // a shorter period would cover more
+    unreached: snap.unreached, // newer transactions kept an address from reaching the period
     sigTimes: times, // block time of every listed transaction, for checking a cut statement
     listedFrom: snap.listedFrom, // every transaction at or after this time was listed (null: unknown)
     unreadTimes: res.unreadTimes, // block times of listed transactions that could not be read

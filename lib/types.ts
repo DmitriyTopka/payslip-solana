@@ -92,6 +92,7 @@ export type Payslip = {
     signaturesScanned: number;
     truncated: boolean;
     narrow: boolean; // cut by the transaction or page limit: a shorter period covers more
+    unreached: boolean; // too many newer transactions: the period itself was not reached
     rowLimitHit: boolean;
     reasons: string[];
     coverage: { from: number; to: number; count: number } | null; // unix seconds of oldest and newest covered tx

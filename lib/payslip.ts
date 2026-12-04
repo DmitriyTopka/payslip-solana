@@ -257,7 +257,7 @@ export async function buildPayslip(address: string, from: string, to: string, cu
         realisableIncomplete: cut || notPriced > 0 || ok.some((r) => r.realisableFiat == null),
         counts: { ok: ok.length, not_priced: notPriced, excluded: rows.filter((r) => r.status === "excluded").length },
       },
-      scan: { signaturesScanned: scan.signaturesScanned, truncated: cut, narrow: scan.narrow, rowLimitHit, reasons: scan.reasons, coverage: scan.coverage, asOf: scan.asOf },
+      scan: { signaturesScanned: scan.signaturesScanned, truncated: cut, narrow: scan.narrow, unreached: scan.unreached, rowLimitHit, reasons: scan.reasons, coverage: scan.coverage, asOf: scan.asOf },
       attribution: { text: "Data by Coingecko API", url: "https://www.coingecko.com/en/api", endpoints: [...endpoints].sort() },
       notice: "Not tax advice. Values are estimates for your own records.",
     };

@@ -258,7 +258,13 @@ export default function Statement({ demoWallet }: { demoWallet?: string | null }
                 {data.scan.truncated && data.scan.narrow && " A shorter period covers more of it."}
               </>
             ) : (
-              <>No transactions found in this period{data.scan.truncated ? " from this data source" : ""}.</>
+              <>
+                {data.scan.unreached
+                  ? "This period could not be reached: too many newer transactions came after it, and no transaction of the period was read."
+                  : data.scan.truncated
+                    ? "No transaction of this period could be read."
+                    : "No transactions found in this period."}
+              </>
             )}
             {data.scan.asOf != null && <> Period ends today: as of {hhmm(data.scan.asOf)} UTC, newer payments appear after about 10 minutes.</>}
             {data.scan.reasons.length > 0 && <> {data.scan.reasons.join(". ")}.</>}

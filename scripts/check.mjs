@@ -204,6 +204,26 @@ test("request budget: child calls count against the parent, abort stops work", (
       assert.equal(r.progress.transactionsRead, 1);
     });
   }
+  // An exchange wallet: the token account list is far too large. The body is cut off while it
+  // streams in, and the statement is partial and honest (the wallet's own payments), not a 502.
+  const vBig = variant("Big");
+  let bigChunks = 0;
+  const hugeBody = () => new Response(new ReadableStream({
+    pull(c) {
+      bigChunks++;
+      if (bigChunks > 200) return c.close(); // 200 MB if nobody stops reading
+      c.enqueue(new Uint8Array(1024 * 1024).fill(32));
+    },
+  }), { status: 200, headers: { "content-type": "application/json" } });
+  const bigBaseNet = mock(vBig.tx, "ok");
+  const hugeSp = await run(async (url, init) => (init?.body && JSON.parse(init.body).method === "getTokenAccountsByOwner" ? hugeBody() : bigBaseNet(url, init)), vBig.wallet);
+  test("token accounts too large to download: a partial statement with the real cause, never a 502", () => {
+    assert.equal(hugeSp.status, "ready");
+    assert.equal(hugeSp.rows.length, 1);
+    assert.equal(hugeSp.scan.truncated, true);
+    assert.ok(hugeSp.scan.reasons.includes("Too many token accounts to list: only payments straight to the wallet are included"), hugeSp.scan.reasons.join("; "));
+    assert.ok(bigChunks < 2 * 40, `read ${bigChunks} MB, the cap is 32 MB per answer`); // cut off at the cap, two programs
+  });
   const v400 = variant("400", "Mint400");
   const r400 = await run(mock(v400.tx, 400), v400.wallet);
   test('price source answering 400 gives a final "not priced" row, not excluded', () => {
@@ -1303,6 +1323,7 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(far.snap.sigs.length, 0);
     assert.equal(far.snap.truncated, true);
     assert.equal(far.snap.listedFrom, null);
+    assert.equal(far.snap.unreached, true); // the header says the period was not reached, not "no transactions"
     assert.ok(far.snap.reasons.some((r) => /More than 50,000 newer transactions on one address: this period could not be reached/.test(r)), far.snap.reasons.join("; "));
     assert.equal(far.calls.length, incoming.REWIND_TOTAL);
   });
