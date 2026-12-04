@@ -6,6 +6,8 @@ import type { Currency, FxRate } from "./types";
 
 const todayUtc = () => new Date().toISOString().slice(0, 10);
 export const dateOf = (ts: number) => new Date(ts * 1000).toISOString().slice(0, 10);
+// NBU publishes rates per calendar day in Kyiv.
+export const kyivDateOf = (ts: number) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Kyiv", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ts * 1000));
 
 type History = { market_data?: { current_price?: Record<string, number> } };
 type Simple = Record<string, Record<string, number>>;
