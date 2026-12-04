@@ -569,6 +569,120 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(st.compareTotals(usd, fresh.rows.map((f) => ({ ...f, nbuRate: null }))).ok, true);
   });
 
+  // Invoices (Solana Pay): reference, payment link, recognition in a transaction, recheck, underpayment.
+  const inv = await import("../lib/invoice.ts");
+  const { createHash } = await import("node:crypto");
+  const { checkInvoice } = await import("../lib/incoming.ts");
+  const recipientA = signer;
+  const refA7 = inv.invoiceRef(recipientA, 7);
+  test("invoice reference is deterministic: base58(sha256('payslip-invoice-v1:' + recipient + ':' + n)), 32 bytes", () => {
+    assert.equal(refA7, inv.invoiceRef(recipientA, 7));
+    assert.equal(refA7, bs58.encode(createHash("sha256").update(`payslip-invoice-v1:${recipientA}:7`).digest()));
+    assert.equal(bs58.decode(refA7).length, 32);
+    assert.notEqual(refA7, inv.invoiceRef(recipientA, 8));
+    assert.notEqual(refA7, inv.invoiceRef(W, 7));
+  });
+  // A Solana Pay transfer request read back by the rules of the spec.
+  const parsePay = (url) => {
+    const m = /^solana:([1-9A-HJ-NP-Za-km-z]{32,44})\?(.*)$/.exec(url);
+    assert.ok(m, url);
+    const pairs = m[2].split("&").map((kv) => kv.split("="));
+    for (const [, v] of pairs) assert.ok(!/[ :/?#\[\]@!$'()*+,;]/.test(v), `not encoded: ${v}`);
+    return { recipient: m[1], keys: pairs.map(([k]) => k), get: (k) => decodeURIComponent(pairs.find(([x]) => x === k)?.[1] ?? "") , raw: m[2] };
+  };
+  const usdcA = inv.usdcFor(20000, 45.32);
+  const payUrl = inv.invoiceUrl(recipientA, 7, usdcA);
+  const pay = parsePay(payUrl);
+  test("Solana Pay link: field order, plain decimal amount, USDC mint, reference, encoded label and message", () => {
+    assert.equal(usdcA, "441.31"); // 20000 / 45.32 = 441.306..., rounded up to the cent
+    assert.equal(inv.usdcFor(100, 50), "2.00");
+    assert.equal(pay.recipient, recipientA);
+    assert.deepEqual(pay.keys, ["amount", "spl-token", "reference", "label", "message"]);
+    assert.equal(pay.get("amount"), "441.31");
+    assert.match(pay.get("amount"), /^\d+(\.\d+)?$/); // no exponent, no trailing dot
+    assert.equal(inv.payAmount("2.00"), "2");
+    assert.equal(inv.payAmount(0.0000001), "0"); // never "1e-7"
+    assert.equal(pay.get("spl-token"), "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+    assert.equal(pay.get("reference"), refA7);
+    assert.equal(pay.get("label"), "Payslip");
+    assert.equal(pay.get("message"), "Invoice 7");
+    assert.ok(pay.raw.endsWith("&label=Payslip&message=Invoice%207"), pay.raw);
+    assert.equal(inv.solanaPayUrl({ recipient: recipientA, amount: "1", reference: refA7, label: "A & B", message: "n°7/8" }).split("label=")[1], "A%20%26%20B&message=n%C2%B07%2F8");
+  });
+  // The signed wallet's 40 USDC payment, with the reference of invoice 7 as one more read-only key.
+  const invSig = "8".repeat(87) + "S";
+  const invTx = JSON.parse(JSON.stringify(vs.tx).replaceAll(realSig, invSig));
+  invTx.transaction.message.accountKeys.push({ pubkey: refA7, signer: false, writable: false });
+  const invNet = mock(invTx, "ok");
+  const invVariant = variant("Inv");
+  const invVariantTx = JSON.parse(JSON.stringify(invVariant.tx));
+  invVariantTx.transaction.message.accountKeys.push({ pubkey: inv.invoiceRef(invVariant.wallet, 7), signer: false, writable: false });
+  const invSp = await run(mock(invVariantTx, "ok"), invVariant.wallet);
+  const plainSp = await run(mock(variant("NoInv").tx, "ok"), variant("NoInv").wallet);
+  test("the statement finds the invoice in the transaction by itself: 'Paid · invoice 7', and the link row carries it", () => {
+    assert.deepEqual(inv.invoicesIn(invTx, recipientA), [7]);
+    assert.equal(inv.invoiceOf(invTx, recipientA, fx.usdc), 7);
+    assert.equal(inv.invoiceOf(invTx, recipientA, "So11111111111111111111111111111111111111112"), null); // invoices are in USDC
+    assert.deepEqual(inv.invoicesIn(invTx, W), []); // another wallet's references do not match
+    assert.equal(invSp.status, "ready");
+    assert.equal(invSp.rows[0].invoice, "7");
+    assert.equal(invSp.rows[0].senderLabel, "Paid · invoice 7");
+    assert.equal(st.canonical(invSp).rows[0].invoice, "7");
+    assert.equal(plainSp.rows[0].invoice, null);
+    assert.equal(plainSp.rows[0].senderLabel, "unknown sender");
+    assert.equal("invoice" in st.canonical(plainSp).rows[0], false); // older links keep their hash
+  });
+  // Recheck: the reference of the claimed invoice number is derived again and looked for.
+  const invC = JSON.parse(JSON.stringify(c));
+  invC.rows[0].signature = invSig;
+  invC.rows[0].invoice = "7";
+  const forgedInv = JSON.parse(JSON.stringify(invC));
+  forgedInv.rows[0].invoice = "8";
+  const noRefInv = JSON.parse(JSON.stringify(c));
+  noRefInv.rows[0].invoice = "7";
+  const invFresh = await recheckOn(invNet, invC);
+  const forgedFresh = await recheckOn(invNet, forgedInv);
+  const noRefFresh = await recheckOn(signedNet, noRefInv);
+  const forgedChecks = st.checkRows(forgedInv, forgedFresh.rows);
+  const forgedV = st.verdict(forgedInv, true, forgedChecks, [], st.compareTotals(forgedInv, forgedFresh.rows), st.checkCoverage(forgedInv, { onChain: 1, capped: false, incoming: [{ signature: invSig, mint: fx.usdc }] }));
+  test("recheck derives the invoice reference again: a wrong invoice number, or one the transaction lacks, turns the row red", () => {
+    assert.ok(st.checkRows(invC, invFresh.rows)[0].ok, JSON.stringify(st.checkRows(invC, invFresh.rows)));
+    assert.equal(forgedChecks[0].ok, false);
+    assert.ok(forgedChecks[0].reasons.includes("this transaction does not refer to invoice 8"), forgedChecks[0].reasons.join("; "));
+    assert.equal(forgedV.tone, "red");
+    assert.equal(st.checkRows(noRefInv, noRefFresh.rows)[0].reasons[0], "this transaction does not refer to invoice 7");
+    assert.equal(st.validateCanon(JSON.parse(JSON.stringify(invC))).rows[0].invoice, "7");
+    for (const bad of ["0", "501", "07", "x", 7]) {
+      const x = JSON.parse(JSON.stringify(invC));
+      x.rows[0].invoice = bad;
+      assert.throws(() => st.validateCanon(x), st.DamagedLink, String(bad));
+    }
+  });
+  // Payment status: 40 USDC arrived with the reference of invoice 7.
+  globalThis.fetch = invNet;
+  let statusLess, statusPaid, statusNone;
+  try {
+    statusLess = await checkInvoice(recipientA, 7, 441.31, new Budget(50, 20_000));
+    statusPaid = await checkInvoice(recipientA, 7, 40, new Budget(50, 20_000));
+    statusNone = await checkInvoice(recipientA, 9, 40, new Budget(50, 20_000)); // no reference of invoice 9 in it
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  test("invoice status: paid, paid less, not paid yet", () => {
+    assert.equal(statusLess.status, "less");
+    assert.equal(statusLess.amount, 40);
+    assert.equal(statusLess.expected, 441.31);
+    assert.equal(statusLess.signature, invSig);
+    assert.equal(statusPaid.status, "paid");
+    assert.equal(statusPaid.amount, 40);
+    assert.equal(statusNone.status, "none");
+    assert.equal(inv.invoiceStatus([invTx], recipientA, 7, 40.000001).status, "less"); // compared in base units
+    const invTx2 = JSON.parse(JSON.stringify(invTx).replaceAll(invSig, "9".repeat(87) + "S"));
+    assert.equal(inv.invoiceStatus([invTx, invTx2], recipientA, 7, 80).status, "paid"); // two payments add up
+    assert.equal(inv.invoiceStatus([invTx, invTx], recipientA, 7, 80).status, "less"); // the same one is counted once
+    assert.equal(inv.invoiceStatus([], recipientA, 7, 1).status, "none");
+  });
+
   // Recheck API: signature first, period checks, repeats, a row outside the period.
   const { periodError } = await import("../lib/guard.ts");
   test("period check is shared: bad dates, a future end and periods over 366 days are refused", () => {

@@ -9,6 +9,7 @@ export type IncomingTransfer = {
   mint: string;
   amount: number; // ui units
   sender: string | null; // fee payer, if not the wallet itself
+  invoice?: number | null; // invoice number this USDC payment refers to (lib/invoice)
 };
 
 export type PriceSource = {
@@ -45,7 +46,7 @@ export type PayslipRow = {
   amount: number;
   sender: string | null;
   senderLabel: string; // "unknown sender" until a label exists
-  invoice: string | null; // reserved for the invoice feature
+  invoice: string | null; // invoice number the payment refers to, see lib/invoice
   price: PriceSource;
   valueUsd: number | null;
   valueFiatMarket: number | null;

@@ -3,6 +3,7 @@
 // the server (recheck). No secrets here.
 import { ed25519 } from "@noble/curves/ed25519.js";
 import bs58 from "bs58";
+import { MAX_INVOICE, USDC_MINT } from "./invoice";
 import { DUST_USD } from "./spam";
 import { STABLES } from "./stables";
 import { CURRENCIES, type Currency, type Payslip, type PayslipRow } from "./types";
@@ -40,6 +41,7 @@ export type CanonRow = {
   nbuValue: string | null;
   realisableValue: string | null;
   status: "ok" | "not_priced";
+  invoice?: string; // invoice number the payment refers to (lib/invoice); absent when none
 };
 
 export type Canon = {
@@ -72,6 +74,7 @@ export function canonRow(r: PayslipRow): CanonRow {
     nbuValue: priced ? fixed(r.valueFiatNbu, FIAT_DP) : null,
     realisableValue: priced ? fixed(r.realisableFiat, FIAT_DP) : null,
     status: priced ? "ok" : "not_priced",
+    ...(r.invoice ? { invoice: r.invoice } : {}),
   };
 }
 
@@ -165,7 +168,8 @@ function validRow(r: unknown): r is CanonRow {
     decOrNull(x.usdPrice) && (x.priceRoute === null || x.priceRoute === "coin" || x.priceRoute === "pool") &&
     (x.pointTs === null || tsOk(x.pointTs)) &&
     decOrNull(x.fiatRate) && decOrNull(x.nbuRate) && decOrNull(x.fiatValue) && decOrNull(x.nbuValue) && decOrNull(x.realisableValue) &&
-    (x.status === "ok" || x.status === "not_priced")
+    (x.status === "ok" || x.status === "not_priced") &&
+    (x.invoice === undefined || (isStr(x.invoice, /^[1-9]\d{0,2}$/, 3) && Number(x.invoice) <= MAX_INVOICE))
   );
 }
 
@@ -272,6 +276,7 @@ export type FreshRow = {
   nbuRate: number | null;
   realisableFiat: number | null;
   excludedReason: string | null; // the statement's own spam and dust rules, applied again
+  invoices?: number[] | null; // invoice numbers of the wallet whose reference is in the transaction
   error: string | null; // e.g. a price source that could not answer
 };
 
@@ -325,6 +330,11 @@ export function compareRow(link: CanonRow, fresh: FreshRow | undefined): RowChec
   const reasons: string[] = [];
   if (!fresh || !fresh.found) return { ok: false, reasons: ["transaction not found on chain"] };
   if (fresh.ts != null && String(fresh.ts) !== link.ts) reasons.push(`time on chain is ${fresh.ts}, link says ${link.ts}`);
+  if (link.invoice != null) {
+    const n = Number(link.invoice);
+    if (link.mint !== USDC_MINT) reasons.push(`invoice ${n} is set on a payment that is not USDC`);
+    else if (!(fresh.invoices ?? []).includes(n)) reasons.push(`this transaction does not refer to invoice ${n}`);
+  }
   const amt = fixed(fresh.amount ?? 0, AMOUNT_DP)!;
   if (amt !== link.amount) reasons.push(`amount on chain is ${show(amt)}, link says ${show(link.amount)}`);
   if (link.status === "ok") {
@@ -475,7 +485,7 @@ function checkCut(c: Canon, cov: NonNullable<FreshCoverage>, count: number): Cov
   const says = `the statement says it covers the newest ${plural(count, "transaction")}`;
   if (!c.coverage || !Number.isFinite(cut) || !count) return { ok: false, missing: [], text: `${says}, but it has no cut point` };
   // Only a dated listing that reaches back to the cut point counts, and every transaction after the
-  // cut must have been read. A block time of 0 or none proves nothing. Otherwise: not checked.
+  // cut must have been read. A block time of 0 or none says nothing. Otherwise: not checked.
   const why = cov.reasons?.length ? ` (${cov.reasons.join("; ")})` : "";
   const reached = cov.listedFrom === undefined ? (cov.capped ? null : periodBounds(c).lo) : cov.listedFrom;
   if (!(reached != null && reached > 0 && reached <= cut)) {

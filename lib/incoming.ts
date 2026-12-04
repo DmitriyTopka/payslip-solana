@@ -5,6 +5,7 @@ import { orderTokenAccounts, parseTokenAccounts, type TokenAccountInfo } from ".
 import { Budget, BudgetError } from "./budget";
 import { cachedJson, FOREVER, snapshotGet, snapshotSet } from "./http";
 import { incomingFromTx, type ParsedTx } from "./incomeRule";
+import { invoiceOf, invoiceRef, invoiceStatus, type InvoiceStatus } from "./invoice";
 import { ClientBusy, JobsBusy, runWorkers, startOrJoin } from "./jobs";
 import type { IncomingTransfer } from "./types";
 
@@ -218,6 +219,21 @@ export async function readTransaction(signature: string, budget: Budget): Promis
   return tx;
 }
 
+// Newest signatures that mention an address (e.g. an invoice reference), without failed ones.
+export async function recentSignatures(addr: string, limit: number, budget: Budget): Promise<{ signature: string; blockTime: number | null }[]> {
+  const page = await rpc<SigInfo[]>("getSignaturesForAddress", [addr, { limit }], 30_000, budget, RPC_HISTORY());
+  return page.filter((s) => !s.err).map((s) => ({ signature: s.signature, blockTime: s.blockTime }));
+}
+
+// Payment status of invoice n: transactions that mention its reference (newest 20), read in
+// full; only USDC that reaches the recipient in them counts.
+export const INVOICE_TX_LIMIT = 20;
+export async function checkInvoice(recipient: string, n: number, expected: number, budget: Budget): Promise<InvoiceStatus> {
+  const sigs = await recentSignatures(invoiceRef(recipient, n), INVOICE_TX_LIMIT, budget);
+  const txs = await Promise.all(sigs.map((s) => readTransaction(s.signature, budget)));
+  return invoiceStatus(txs.filter((t): t is ParsedTx => t != null), recipient, n, expected);
+}
+
 export type ScanProgress = { transactionsRead: number | null; transactionsTotal: number | null };
 
 type ReadResult = { out: IncomingTransfer[]; unreadable: number; unreadTimes: number[] };
@@ -248,7 +264,7 @@ function readTransactions(owner: JobOwner, key: string, wallet: string, snap: Sn
         // Fast RPC first; it keeps only recent transactions, older ones come from the archival RPC.
         let tx = await rpc<ParsedTx | null>("getTransaction", params, ttl, b);
         if (!tx && RPC_TX() !== RPC()) tx = await rpc<ParsedTx | null>("getTransaction", params, ttl, b, RPC_TX());
-        if (tx) out.push(...incomingFromTx(tx, wallet));
+        if (tx) out.push(...incomingFromTx(tx, wallet).map((t) => ({ ...t, invoice: invoiceOf(tx, wallet, t.mint) })));
         else {
           unreadable++;
           unreadTimes.push(s.blockTime);
