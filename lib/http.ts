@@ -34,6 +34,7 @@ function hostGapMs(host: string): number {
   if (host === "api.geckoterminal.com") return 2100; // ~30/min
   if (host === "api.coingecko.com") return keyed ? 150 : 2500;
   if (host === "bank.gov.ua") return 200;
+  if (host === "api.mainnet-beta.solana.com") return 300; // public limit is 40 calls per 10 s per method
   return 120; // Solana RPC
 }
 const nextSlot = new Map<string, number>();
