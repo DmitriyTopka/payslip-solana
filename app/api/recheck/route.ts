@@ -1,47 +1,36 @@
-import { admit, aborted, ADDRESS, bad, clientIp, periodError, safeLog } from "@/lib/guard";
-import { duplicateRows } from "@/lib/statement";
-import { MAX_RECHECK_ROWS, recheck, type RecheckInput } from "@/lib/recheck";
-import { CURRENCIES, type Currency } from "@/lib/types";
+import { admit, aborted, bad, clientIp, periodError, safeLog } from "@/lib/guard";
+import { recheck } from "@/lib/recheck";
+import { DamagedLink, duplicateRows, MAX_INFLATED_BYTES, validatePayload, verifyStatement, type LinkPayload } from "@/lib/statement";
 
 export const maxDuration = 300;
 
-// POST /api/recheck: reads the listed transactions from the chain again and fetches their
-// prices and rates again. Body: { address, from, to, currency, rows: [{ signature, mint, ts }] }.
-// Only these keys are sent; the signed link itself stays in the browser.
+// POST /api/recheck with the signed statement { c, sig } from the link. The signature is checked
+// here before any external call: only a statement its wallet signed is rechecked, so this is not
+// a free price service. Rows are read again from the chain, prices and rates fetched again.
 // Same limits, budget and cache as the statement. Logs: only error kinds (lib/guard safeLog).
-const SIG = /^[1-9A-HJ-NP-Za-km-z]{64,90}$/;
-
 export async function POST(req: Request) {
-  let body: Partial<RecheckInput>;
+  const text = await req.text();
+  if (text.length > MAX_INFLATED_BYTES) return bad("The statement is too large.", 413);
+  let p: LinkPayload;
   try {
-    body = await req.json();
-  } catch {
-    return bad("Body must be JSON.");
+    p = validatePayload(JSON.parse(text));
+  } catch (e) {
+    return bad(e instanceof DamagedLink ? e.message : "Body must be the signed statement as JSON.");
   }
-  const { address = "", from = "", to = "", rows } = body;
-  const currency = String(body.currency ?? "").toUpperCase() as Currency;
-  if (!ADDRESS.test(address)) return bad("That does not look like a Solana wallet address.");
-  const periodBad = periodError(from, to);
+  const { c, sig } = p;
+  const periodBad = periodError(c.from, c.to);
   if (periodBad) return bad(periodBad);
-  if (!CURRENCIES.includes(currency)) return bad(`Currency must be one of ${CURRENCIES.join(", ")}.`);
-  if (!Array.isArray(rows) || !rows.length) return bad("No rows to recheck.");
-  if (rows.length > MAX_RECHECK_ROWS) return bad(`At most ${MAX_RECHECK_ROWS} rows can be rechecked at once.`);
-  const fromTs = Date.parse(from + "T00:00:00Z") / 1000;
-  const toTs = Date.parse(to + "T23:59:59Z") / 1000;
-  for (const r of rows) {
-    if (!r || !SIG.test(String(r.signature)) || !ADDRESS.test(String(r.mint)) || !Number.isInteger(r.ts) || r.ts < fromTs || r.ts > toTs) {
-      return bad("Each row needs a transaction signature, a token mint and a time inside the period.");
-    }
-  }
-  // A signed statement must not count one payment twice.
-  if (duplicateRows(rows.map((r) => ({ signature: String(r?.signature), mint: String(r?.mint) }))).length) return bad("A row repeats: the same transaction and token appear twice.");
+  if (!c.rows.length) return bad("No rows to recheck.");
+  // A signed statement must not count one payment twice. (A row outside the period is not refused
+  // here: the check page marks just that row.)
+  if (duplicateRows(c.rows).length) return bad("A row repeats: the same transaction and token appear twice.");
+  if (!(await verifyStatement(c, sig))) return bad("The signature does not match this statement, so it is not rechecked.", 403);
   const ip = clientIp(req);
   if (!ip) return bad("Could not identify the client.");
-  const release = admit(ip, `recheck:${address}:${from}:${to}:${currency}`, "Too many rechecks in a minute. Wait a little and try again.");
+  const release = admit(ip, `recheck:${c.wallet}:${c.from}:${c.to}:${c.currency}`, "Too many rechecks in a minute. Wait a little and try again.");
   if (release instanceof Response) return release;
   try {
-    const clean = rows.map((r) => ({ signature: String(r.signature), mint: String(r.mint), ts: r.ts }));
-    const result = await recheck({ address, from, to, currency, rows: clean }, req.signal);
+    const result = await recheck(c, req.signal, ip);
     return Response.json(result, { status: result.status === "computing" ? 202 : 200 });
   } catch (e) {
     safeLog(e);

@@ -77,7 +77,7 @@ export function replay(pages: SigInfo[][], allowed: number, fromTs: number, toTs
     if (sigs.length >= MAX_TX) return { sigs, complete: true, oldestSeen, used: p };
     if (p >= allowed || p >= pages.length) return { sigs, complete: false, oldestSeen, used: p };
     const page = pages[p];
-    // A short or empty page is not proof that history ended: some RPCs prune old signatures.
+    // A short or empty page does not mean history ended: some RPCs prune old signatures.
     if (!page.length) return { sigs, complete: archival, oldestSeen, used: p + 1 };
     for (const s of page) {
       if (s.blockTime == null) continue;

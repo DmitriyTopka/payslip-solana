@@ -1,23 +1,23 @@
-// Recheck of a signed statement's rows: each transaction is read again from the chain, and its
-// price and rates are fetched again by the same route the statement used. The server gets only
-// the row keys (signature, mint, time) and the statement's address, period and currency; the
-// comparison with the link happens in the browser (lib/statement compareRow).
+// Recheck of a signed statement. The route checks the signature first, so this is never a free
+// price oracle. Each row's transaction is read again from the chain; its price, rates, the
+// statement's own spam and dust rules and the realisable value are computed again by the same
+// routes the statement used. The comparison with the link happens in lib/statement.
 import { Budget, BudgetError } from "./budget";
 import { dateOf, kyivDateOf, marketRate, nbuRate } from "./fiat";
 import { isTransient } from "./http";
 import { incomingFromTx } from "./incomeRule";
-import { readTransaction, RpcError } from "./incoming";
+import { fetchIncoming, readTransaction, RpcError } from "./incoming";
 import { maxCalls, REQUEST_DEADLINE_MS } from "./payslip";
-import { priceFromSeries, priceUsdAt, stableSeries, tokenMeta, type Series } from "./price";
+import { poolHistory, priceFromSeries, priceUsdAt, stableSeries, tokenMeta, type Series, type TokenInfo } from "./price";
+import { realisableUsd } from "./realisable";
+import { exclusionReason, noPoolReason, type PoolHistory } from "./spam";
 import { SERIES_COINS } from "./stables";
-import type { FreshRow } from "./statement";
-import type { Currency, FxRate, PriceSource } from "./types";
+import { periodBounds, type Canon, type FreshCoverage, type FreshRow, type RecheckReply } from "./statement";
+import type { FxRate, PriceSource } from "./types";
 
-export const MAX_RECHECK_ROWS = 150;
 const PARALLEL = 8;
 
-export type RecheckInput = { address: string; from: string; to: string; currency: Currency; rows: { signature: string; mint: string; ts: number }[] };
-export type RecheckResult = { status: "ready"; rows: FreshRow[] } | { status: "computing"; message: string; progress: { rowsChecked: number; rowsTotal: number } };
+export type RecheckResult = ({ status: "ready" } & RecheckReply) | { status: "computing"; message: string; progress: { rowsChecked: number; rowsTotal: number } };
 
 class NotReady extends Error {}
 // Out of time or a source briefly down: answer "computing", the next call continues from cache.
@@ -31,24 +31,21 @@ async function mapLimit<T>(items: T[], n: number, fn: (t: T, i: number) => Promi
   await Promise.all(Array.from({ length: Math.min(n, items.length) }, run));
 }
 
-export async function recheck(input: RecheckInput, signal?: AbortSignal): Promise<RecheckResult> {
+export async function recheck(c: Canon, signal?: AbortSignal, client = "local"): Promise<RecheckResult> {
   const budget = new Budget(maxCalls(), REQUEST_DEADLINE_MS, signal);
-  const fromTs = Date.parse(input.from + "T00:00:00Z") / 1000;
-  const toTs = Date.parse(input.to + "T23:59:59Z") / 1000;
-  const out: FreshRow[] = input.rows.map((r) => ({
-    signature: r.signature, mint: r.mint, found: false, ts: null, amount: null,
-    usdPrice: null, priceRoute: null, pointTs: null, fiatRate: null, nbuRate: null, error: null,
+  const { lo: fromTs, hi: toTs } = periodBounds(c);
+  const out: FreshRow[] = c.rows.map((r) => ({
+    signature: r.signature, mint: r.mint, found: false, ts: null, amount: null, symbol: null,
+    usdPrice: null, priceRoute: null, pointTs: null, fiatRate: null, nbuRate: null, realisableFiat: null, excludedReason: null, error: null,
   }));
   let done = 0;
-  const series = new Map<string, Promise<Series>>();
-  const fx = new Map<string, Promise<FxRate | null>>();
-  const nbu = new Map<string, Promise<FxRate | null>>();
-  const once = <T>(m: Map<string, Promise<T>>, k: string, f: () => Promise<T>) => {
-    if (!m.has(k)) m.set(k, f());
-    return m.get(k)!;
+  const memo = new Map<string, Promise<unknown>>();
+  const once = <T>(k: string, f: () => Promise<T>) => {
+    if (!memo.has(k)) memo.set(k, f());
+    return memo.get(k) as Promise<T>;
   };
   try {
-    await mapLimit(input.rows, PARALLEL, async (r, i) => {
+    await mapLimit(c.rows, PARALLEL, async (r, i) => {
       const row = out[i];
       // 1. The transaction, read again.
       let tx;
@@ -65,34 +62,69 @@ export async function recheck(input: RecheckInput, signal?: AbortSignal): Promis
       }
       row.found = true;
       row.ts = tx.blockTime ?? null;
-      const mine = incomingFromTx(tx, input.address).filter((t) => t.mint === r.mint);
+      const ts = row.ts ?? Number(r.ts);
+      const mine = incomingFromTx(tx, c.wallet).filter((t) => t.mint === r.mint);
       row.amount = mine.reduce((s, t) => s + t.amount, 0);
-      // 2. Price at the time in the link, by the statement's own route.
-      let price: PriceSource;
       try {
+        // 2. Token info and the statement's "no pool" rule.
+        const info = await once<TokenInfo>("meta:" + r.mint, () => tokenMeta(r.mint, budget));
+        row.symbol = info.meta.symbol;
+        const early = noPoolReason(info.meta.coinId, info.pools.length);
+        if (early) {
+          row.excludedReason = early;
+          done++;
+          return;
+        }
+        // 3. Price by the statement's route, and the day's rates.
         const coinId = SERIES_COINS[r.mint];
-        if (coinId) price = priceFromSeries(await once(series, coinId, () => stableSeries(coinId, fromTs, toTs, budget)), r.ts);
-        else price = await priceUsdAt(await tokenMeta(r.mint, budget), r.ts, budget);
-        // 3. Rates for that day.
-        row.fiatRate = (await once(fx, dateOf(r.ts), () => marketRate(input.currency, dateOf(r.ts), budget)))?.rate ?? null;
-        if (input.currency === "UAH") row.nbuRate = (await once(nbu, kyivDateOf(r.ts), () => nbuRate(kyivDateOf(r.ts), budget)))?.rate ?? null;
+        const price: PriceSource = coinId
+          ? priceFromSeries(await once<Series>("series:" + coinId, () => stableSeries(coinId, fromTs, toTs, budget)), ts)
+          : await priceUsdAt(info, ts, budget);
+        const fx = await once<FxRate | null>("fx:" + dateOf(ts), () => marketRate(c.currency, dateOf(ts), budget));
+        row.fiatRate = fx?.rate ?? null;
+        if (c.currency === "UAH") row.nbuRate = (await once<FxRate | null>("nbu:" + kyivDateOf(ts), () => nbuRate(kyivDateOf(ts), budget)))?.rate ?? null;
+        if (price.status !== "ok" || price.usd == null) {
+          row.error = price.reason ?? "no price found near the payment time";
+          done++;
+          return;
+        }
+        row.usdPrice = price.usd;
+        row.priceRoute = price.route ?? null;
+        row.pointTs = price.pointTs ?? null;
+        // 4. Spam and dust rules, and the realisable value, as in the statement.
+        const listed = Boolean(info.meta.coinId);
+        const history: PoolHistory | null = listed ? null : await poolHistory(info, ts, budget, price.pool);
+        const usd = row.amount * price.usd;
+        row.excludedReason = exclusionReason({ coinId: info.meta.coinId, valueUsd: usd, history });
+        const real = realisableUsd(row.amount, price, { listed, volume24hUsd: history ? history.volume24hUsd : null });
+        row.realisableFiat = fx && real.usd != null ? real.usd * fx.rate : null;
       } catch (e) {
         if (retryable(e)) throw new NotReady();
         if (e instanceof BudgetError) throw e;
         row.error = "price source could not answer";
-        done++;
-        return;
       }
-      if (price.status === "ok" && price.usd != null) {
-        row.usdPrice = price.usd;
-        row.priceRoute = price.route ?? null;
-        row.pointTs = price.pointTs ?? null;
-      } else row.error = price.reason ?? "no price found near the payment time";
       done++;
     });
+    // 5. Coverage: the period's transactions on chain, listed and read as the statement does
+    // (the same background reader and cache), up to the end of the period, whatever as-of time
+    // the link carries.
+    let coverage: FreshCoverage = null;
+    if (!c.incomplete.scan) {
+      try {
+        const scan = await fetchIncoming(c.wallet, fromTs, toTs, budget, undefined, { client, statement: `verify:${c.wallet}:${c.from}:${c.to}` });
+        coverage = {
+          onChain: scan.signaturesScanned,
+          capped: scan.truncated,
+          incoming: scan.transfers.map((t) => ({ signature: t.signature, mint: t.mint })),
+        };
+      } catch (e) {
+        if (retryable(e)) throw new NotReady();
+        if (!(e instanceof RpcError)) throw e;
+      }
+    }
+    return { status: "ready", rows: out, coverage };
   } catch (e) {
-    if (e instanceof NotReady) return { status: "computing", message: "Still rechecking, retry in a few seconds", progress: { rowsChecked: done, rowsTotal: input.rows.length } };
+    if (e instanceof NotReady) return { status: "computing", message: "Still rechecking, retry in a few seconds", progress: { rowsChecked: done, rowsTotal: c.rows.length } };
     throw e;
   }
-  return { status: "ready", rows: out };
 }
