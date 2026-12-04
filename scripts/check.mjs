@@ -244,6 +244,88 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(nf.rows[0].status, "excluded");
     assert.match(nf.rows[0].reason, /no trading pool/);
   });
+
+  // Signed statement: canonical form, hash, signature, link, recheck.
+  const st = await import("../lib/statement.ts");
+  const { recheck } = await import("../lib/recheck.ts");
+  const { ed25519 } = await import("@noble/curves/ed25519.js");
+  const bs58 = (await import("bs58")).default;
+  const secret = ed25519.utils.randomSecretKey();
+  const signer = bs58.encode(ed25519.getPublicKey(secret));
+  // A wallet whose address is the test key, receiving the same 40 USDC.
+  const vs = (() => {
+    const tx = JSON.parse(JSON.stringify(baseTx).replaceAll(W, signer).replaceAll("sigAta", "sigSigned"));
+    return { tx, wallet: signer };
+  })();
+  const signedNet = mock(vs.tx, "ok");
+  const sp = await run(signedNet, vs.wallet);
+  const c = st.canonical(sp);
+  const shuffled = JSON.parse(JSON.stringify(c), (k, v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).reverse()) : v));
+  const hash = await st.statementHash(c);
+  test("canonical form is stable: same statement and key order give the same JSON and hash", () => {
+    assert.equal(sp.status, "ready");
+    assert.equal(c.rows.length, 1);
+    assert.equal(st.canonicalJson(st.canonical(sp)), st.canonicalJson(c));
+    assert.equal(st.canonicalJson(shuffled), st.canonicalJson(c));
+    assert.equal(c.rows[0].amount, "40.000000000");
+  });
+  const edits = [
+    (x) => (x.rows[0].amount = "40.000000001"),
+    (x) => (x.rows[0].fiatRate = (Number(x.rows[0].fiatRate) + 0.000001).toFixed(6)),
+    (x) => (x.totals.market = "0.01"),
+    (x) => (x.currency = "EUR"),
+    (x) => (x.to = "2025-11-22"),
+    (x) => (x.incomplete.scan = !x.incomplete.scan),
+  ];
+  const editedHashes = [];
+  for (const e of edits) {
+    const x = JSON.parse(JSON.stringify(c));
+    e(x);
+    editedHashes.push(await st.statementHash(x));
+  }
+  test("the hash changes with any edit", () => {
+    assert.match(hash, /^sha256:[0-9a-f]{64}$/);
+    for (const h of editedHashes) assert.notEqual(h, hash);
+  });
+  const message = st.signMessage(c, hash);
+  const sig = bs58.encode(ed25519.sign(new TextEncoder().encode(message), secret));
+  const tampered = JSON.parse(JSON.stringify(c));
+  tampered.rows[0].amount = "140.000000000";
+  const tamperedOk = st.verifySignature(st.signMessage(tampered, await st.statementHash(tampered)), sig, signer);
+  test("a test key signature is checked, and an edit breaks the check", () => {
+    assert.match(message, /^Payslip v1\nWallet: .+\nPeriod: 2025-11-19 to 2025-11-21\nCurrency: UAH\nRows: 1\nMarket total: \d+\.\d\d\nNBU total: \d+\.\d\d\nStatement hash: sha256:/);
+    assert.equal(st.verifySignature(message, sig, signer), true);
+    assert.equal(tamperedOk, false);
+    assert.equal(st.verifySignature(message, sig, "11111111111111111111111111111111"), false);
+  });
+  const enc = await st.encodeLink({ c, sig });
+  const dec = await st.decodeLink("#" + enc.fragment);
+  const big = JSON.parse(JSON.stringify(c));
+  big.rows = Array.from({ length: 2000 }, (_, i) => ({ ...c.rows[0], signature: `${i}`.repeat(10) + Math.random(), amount: Math.random().toFixed(9) }));
+  const bigEnc = await st.encodeLink({ c: big, sig });
+  test("link encoding round-trips, and a statement over 16 KB is refused", () => {
+    assert.ok(enc.fragment && /^[A-Za-z0-9_-]+$/.test(enc.fragment));
+    assert.deepEqual(dec, { c, sig });
+    assert.equal(bigEnc.fragment, null);
+    assert.ok(bigEnc.bytes > st.MAX_LINK_BYTES);
+  });
+  globalThis.fetch = signedNet;
+  let fresh;
+  try {
+    fresh = await recheck({ address: c.wallet, from: c.from, to: c.to, currency: c.currency, rows: c.rows.map((r) => ({ signature: r.signature, mint: r.mint, ts: Number(r.ts) })) });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  const same = c.rows.map((r, i) => st.compareRow(r, fresh.rows?.[i]));
+  const changed = st.compareRow(tampered.rows[0], fresh.rows?.[0]);
+  test("recheck on the mocked network matches; a changed amount makes the row a mismatch", () => {
+    assert.equal(fresh.status, "ready");
+    assert.ok(same.every((k) => k.ok), JSON.stringify(same));
+    assert.equal(st.compareTotals(c, same).ok, true);
+    assert.equal(changed.ok, false);
+    assert.ok(changed.reasons.includes("amount on chain is 40, link says 140"), changed.reasons.join("; "));
+    assert.equal(st.compareTotals(c, [changed]).ok, true); // totals come from rechecked values, which still match
+  });
 }
 
 // Review findings: background jobs, worker cancellation, shared in-flight calls.
