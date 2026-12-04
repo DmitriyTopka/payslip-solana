@@ -128,6 +128,9 @@ export async function recheck(c: Canon, signal?: AbortSignal, client = "local"):
         capped: scan.truncated,
         incoming: scan.transfers.map((t) => ({ signature: t.signature, mint: t.mint, ts: t.time })),
         times: scan.sigTimes,
+        listedFrom: scan.listedFrom,
+        unread: scan.unreadTimes,
+        reasons: scan.reasons,
       };
     } catch (e) {
       if (retryable(e)) throw new NotReady();

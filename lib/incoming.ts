@@ -70,19 +70,25 @@ async function pagesOf(addr: string, fromTs: number, toTs: number, budget: Budge
 // complete = every signature of the period is seen: either one older than the period start was reached,
 // MAX_TX were collected, or an archival source returned an empty page after the last one.
 // oldestSeen tells how far back the source went when it is not complete. used = pages counted.
+// atMax = stopped at MAX_TX, so older transactions of the period may exist. undated = signatures
+// seen without a block time (they cannot be placed in the period).
 export function replay(pages: SigInfo[][], allowed: number, fromTs: number, toTs: number, archival: boolean) {
   const sigs: SigInfo[] = [];
   let oldestSeen: number | null = null;
+  let undated = 0;
   for (let p = 0; ; p++) {
-    if (sigs.length >= MAX_TX) return { sigs, complete: true, oldestSeen, used: p };
-    if (p >= allowed || p >= pages.length) return { sigs, complete: false, oldestSeen, used: p };
+    if (sigs.length >= MAX_TX) return { sigs, complete: true, oldestSeen, used: p, atMax: true, undated };
+    if (p >= allowed || p >= pages.length) return { sigs, complete: false, oldestSeen, used: p, atMax: false, undated };
     const page = pages[p];
     // A short or empty page does not mean history ended: some RPCs prune old signatures.
-    if (!page.length) return { sigs, complete: archival, oldestSeen, used: p + 1 };
+    if (!page.length) return { sigs, complete: archival, oldestSeen, used: p + 1, atMax: false, undated };
     for (const s of page) {
-      if (s.blockTime == null) continue;
+      if (!s.blockTime) {
+        undated++;
+        continue;
+      }
       oldestSeen = s.blockTime;
-      if (s.blockTime < fromTs) return { sigs, complete: true, oldestSeen, used: p + 1 };
+      if (s.blockTime < fromTs) return { sigs, complete: true, oldestSeen, used: p + 1, atMax: false, undated };
       if (s.blockTime <= toTs && !s.err) sigs.push(s);
     }
   }
@@ -93,17 +99,23 @@ const ddmm = (ts: number) => {
   return `${String(d.getUTCDate()).padStart(2, "0")}.${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 };
 
-type Snapshot = { sigs: { signature: string; blockTime: number }[]; truncated: boolean; reasons: string[]; takenAt: number };
+// listedFrom: every transaction of the period at or after this time is in `sigs` (null: there is a
+// hole that no time bounds, e.g. token accounts that could not be listed).
+type Snapshot = { sigs: { signature: string; blockTime: number }[]; truncated: boolean; reasons: string[]; takenAt: number; listedFrom: number | null };
 
 // Lists the covered transactions once and freezes the list (10 min for a period that ends now).
 export async function coveredSignatures(wallet: string, fromTs: number, toTs: number, budget: Budget): Promise<Snapshot> {
-  const name = `scan:v3:${RPC_HISTORY()}:${wallet}:${fromTs}:${toTs}`;
+  const name = `scan:v4:${RPC_HISTORY()}:${wallet}:${fromTs}:${toTs}`;
   const live = toTs * 1000 > Date.now() - 3600_000;
   const snap = await snapshotGet<Snapshot>(name, live ? 10 * 60_000 : FOREVER);
   if (snap) return snap;
 
   const reasons: string[] = [];
   let truncated = false;
+  let listedFrom: number | null = fromTs;
+  const bound = (t: number | null) => {
+    if (listedFrom != null) listedFrom = t && t > 0 ? Math.max(listedFrom, t) : null;
+  };
   const accounts: TokenAccountInfo[] = [];
   const lookups = budget.child(ACCOUNT_LOOKUPS * 6, 60_000); // 4 lookups, each with up to 6 tries
   for (const programId of TOKEN_PROGRAMS) {
@@ -120,6 +132,7 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
     if (r) accounts.push(...parseTokenAccounts(r.value));
     else if (lastErr instanceof RpcError) {
       truncated = true;
+      bound(null);
       reasons.push("Token accounts could not be listed, only direct transfers to the wallet are included");
     } else throw lastErr; // transient: the statement is retried
   }
@@ -139,6 +152,7 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
     if (left <= 0) {
       truncated = true; // addresses left unread
       capped = true;
+      bound(null);
       break;
     }
     const batch = addrs.slice(i, i + Math.min(LIST_PARALLEL, left));
@@ -150,11 +164,14 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
         if (!(r.reason instanceof RpcError) || batch[j] === wallet) throw r.reason;
         skipped++;
         truncated = true;
+        bound(null);
         return;
       }
       const allowed = Math.min(MAX_PAGES, MAX_TOTAL_PAGES - pagesUsed);
-      const { sigs, complete, oldestSeen, used } = replay(r.value, allowed, fromTs, toTs, HISTORY_ARCHIVAL());
+      const { sigs, complete, oldestSeen, used, atMax, undated } = replay(r.value, allowed, fromTs, toTs, HISTORY_ARCHIVAL());
       pagesUsed += used;
+      if (undated) bound(null);
+      if (!complete || atMax) bound(oldestSeen);
       if (!complete) {
         truncated = true;
         if (allowed < MAX_PAGES && used >= allowed) capped = true;
@@ -170,8 +187,9 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
   if (sorted.length > MAX_TX) {
     sorted.length = MAX_TX;
     truncated = true;
+    bound(sorted[MAX_TX - 1].blockTime);
   }
-  const out: Snapshot = { sigs: sorted.map((s) => ({ signature: s.signature, blockTime: s.blockTime ?? 0 })), truncated, reasons, takenAt: Math.floor(Date.now() / 1000) };
+  const out: Snapshot = { sigs: sorted.map((s) => ({ signature: s.signature, blockTime: s.blockTime ?? 0 })), truncated, reasons, takenAt: Math.floor(Date.now() / 1000), listedFrom };
   await snapshotSet(name, out);
   return out;
 }
@@ -186,7 +204,7 @@ export async function readTransaction(signature: string, budget: Budget): Promis
 
 export type ScanProgress = { transactionsRead: number | null; transactionsTotal: number | null };
 
-type ReadResult = { out: IncomingTransfer[]; unreadable: number };
+type ReadResult = { out: IncomingTransfer[]; unreadable: number; unreadTimes: number[] };
 export const TX_WORKERS = 16; // mainnet-beta concurrency is capped adaptively in lib/http
 const JOB_DEADLINE_MS = 10 * 60_000;
 
@@ -203,6 +221,7 @@ function readTransactions(owner: JobOwner, key: string, wallet: string, snap: Sn
     progress.total = snap.sigs.length;
     const out: IncomingTransfer[] = [];
     let unreadable = 0;
+    const unreadTimes: number[] = [];
     await runWorkers(snap.sigs, TX_WORKERS, signal, async (s, workerSignal) => {
       // The shared worker signal stops every worker on the first fatal error.
       const b = new Budget(12, JOB_DEADLINE_MS, workerSignal, budget);
@@ -214,14 +233,18 @@ function readTransactions(owner: JobOwner, key: string, wallet: string, snap: Sn
         let tx = await rpc<ParsedTx | null>("getTransaction", params, ttl, b);
         if (!tx && RPC_TX() !== RPC()) tx = await rpc<ParsedTx | null>("getTransaction", params, ttl, b, RPC_TX());
         if (tx) out.push(...incomingFromTx(tx, wallet));
-        else unreadable++;
+        else {
+          unreadable++;
+          unreadTimes.push(s.blockTime);
+        }
       } catch (e) {
         if (!(e instanceof RpcError)) throw e;
         unreadable++;
+        unreadTimes.push(s.blockTime);
       }
       progress.read++;
     });
-    return { out, unreadable };
+    return { out, unreadable, unreadTimes };
   });
 }
 
@@ -282,6 +305,8 @@ export async function fetchIncoming(wallet: string, fromTs: number, toTs: number
     transfers: out,
     signaturesScanned: snap.sigs.length,
     sigTimes: times, // block time of every listed transaction, for checking a cut statement
+    listedFrom: snap.listedFrom, // every transaction at or after this time was listed (null: unknown)
+    unreadTimes: res.unreadTimes, // block times of listed transactions that could not be read
     truncated,
     reasons,
     asOf: endsToday ? snap.takenAt : null, // the list was frozen at this moment

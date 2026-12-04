@@ -281,7 +281,18 @@ export type FreshRow = {
 // is checked up to its own end.
 // `times` holds the block time of every listed transaction and `ts` the time of each payment: a
 // statement cut to its newest transactions is checked from its cut point on.
-export type FreshCoverage = { onChain: number; capped: boolean; incoming: { signature: string; mint: string; ts?: number }[]; times?: number[] } | null;
+// `listedFrom`: every transaction at or after it was listed (null: a hole no time bounds);
+// `unread`: block times of listed transactions that could not be read; `reasons`: why the listing
+// is cut (page limit, unreadable transactions, accounts not listed).
+export type FreshCoverage = {
+  onChain: number;
+  capped: boolean;
+  incoming: { signature: string; mint: string; ts?: number }[];
+  times?: number[];
+  listedFrom?: number | null;
+  unread?: number[];
+  reasons?: string[];
+} | null;
 
 export type RecheckReply = { rows: FreshRow[]; excluded: FreshRow[]; coverage: FreshCoverage };
 
@@ -463,11 +474,18 @@ function checkCut(c: Canon, cov: NonNullable<FreshCoverage>, count: number): Cov
   const cut = Number(c.coverage?.from);
   const says = `the statement says it covers the newest ${plural(count, "transaction")}`;
   if (!c.coverage || !Number.isFinite(cut) || !count) return { ok: false, missing: [], text: `${says}, but it has no cut point` };
-  const times = cov.times ?? [];
-  // The fresh listing must reach back to the cut point, or nothing can be said about it.
-  if (cov.capped && !(times.length && Math.min(...times) <= cut)) {
-    return { ok: false, missing: [], text: `${says}, but the transactions after ${utc(cut)} could not be listed on chain` };
+  // Only a dated listing that reaches back to the cut point counts, and every transaction after the
+  // cut must have been read. A block time of 0 or none proves nothing. Otherwise: not checked.
+  const why = cov.reasons?.length ? ` (${cov.reasons.join("; ")})` : "";
+  const reached = cov.listedFrom === undefined ? (cov.capped ? null : periodBounds(c).lo) : cov.listedFrom;
+  if (!(reached != null && reached > 0 && reached <= cut)) {
+    return { ok: false, missing: [], text: `not checked: the transactions after ${utc(cut)} could not all be listed on chain${why}` };
   }
+  const unread = (cov.unread ?? []).filter((t) => !(t > 0) || t >= cut).length;
+  if (unread) {
+    return { ok: false, missing: [], text: `not checked: ${plural(unread, "transaction")} after ${utc(cut)} could not be read${why}` };
+  }
+  const times = (cov.times ?? []).filter((t) => t > 0);
   const known = new Set([...c.rows, ...c.excluded].map((r) => `${r.signature}|${r.mint}`));
   const missing = cov.incoming.filter((r) => (r.ts ?? Infinity) >= cut && !known.has(`${r.signature}|${r.mint}`));
   if (missing.length) {

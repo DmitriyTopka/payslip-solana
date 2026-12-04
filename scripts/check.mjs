@@ -505,7 +505,7 @@ test("request budget: child calls count against the parent, abort stops work", (
   const at = Number(c.coverage.from);
   const late = { signature: "7".repeat(88), mint: fx.usdc, ts: at + 60 };
   const early = { ...other, ts: at - 3600 }; // before the cut: allowed to be left out
-  const cutCov = (extra = {}) => ({ onChain: 2, capped: true, incoming: [{ ...pair, ts: at }, early], times: [at, at - 3600], ...extra });
+  const cutCov = (extra = {}) => ({ onChain: 2, capped: true, incoming: [{ ...pair, ts: at }, early], times: [at, at - 3600], listedFrom: at - 3600, unread: [], ...extra });
   const honestCut = st.checkCoverage(cut, cutCov());
   const lateCut = st.checkCoverage(cut, cutCov({ incoming: [late, { ...pair, ts: at }, early], times: [at + 60, at, at - 3600] }));
   const lateV = st.verdict(cut, true, checks, [], st.compareTotals(cut), lateCut);
@@ -527,6 +527,22 @@ test("request budget: child calls count against the parent, abort stops work", (
     // a listing that stops before reaching the cut point says nothing, so it is not yellow
     assert.equal(st.checkCoverage(cut, cutCov({ times: [at + 60] , incoming: [late] })).ok, false);
     assert.equal(st.checkCoverage(cut, null).ok, false);
+  });
+  const notChecked = (extra) => st.checkCoverage(cut, cutCov({ reasons: ["1 token account could not be read"], ...extra }));
+  test("a cut statement is 'not checked' when something after the cut point was not listed or not read; block time 0 proves nothing", () => {
+    const hole = notChecked({ listedFrom: null });
+    assert.equal(hole.ok, false);
+    assert.equal(hole.text, `not checked: the transactions after ${stamp} could not all be listed on chain (1 token account could not be read)`);
+    assert.equal(notChecked({ listedFrom: at + 30 }).ok, false); // listing stopped after the cut point
+    assert.equal(notChecked({ listedFrom: 0 }).ok, false);
+    const unread = notChecked({ unread: [at + 10] });
+    assert.equal(unread.ok, false);
+    assert.match(unread.text, /^not checked: 1 transaction after .+ could not be read \(1 token account could not be read\)$/);
+    assert.equal(notChecked({ unread: [0] }).ok, false); // an unread transaction without a time may be after the cut
+    assert.equal(notChecked({ unread: [at - 100] }).ok, true); // before the cut: does not matter
+    // a block time of 0 in the list does not show that the listing reached the cut point
+    assert.equal(st.checkCoverage(cut, { onChain: 2, capped: true, incoming: [{ ...pair, ts: at }], times: [at, 0] }).ok, false);
+    assert.match(st.verdict(cut, true, checks, [], st.compareTotals(cut), hole).lines[4].text, /^Coverage: not checked/);
   });
 
   // NBU total in a UAH statement: required when there is an NBU rate, and rebuilt from the fresh rows.
@@ -741,7 +757,7 @@ test("request budget: child calls count against the parent, abort stops work", (
     };
     try {
       const snap = await coveredSignatures(wallet, T0, T0 + 86400, new Budget(500, 60_000));
-      return { sigs: snap.sigs.map((x) => x.signature).sort(), truncated: snap.truncated, reasons: snap.reasons };
+      return { sigs: snap.sigs.map((x) => x.signature).sort(), truncated: snap.truncated, reasons: snap.reasons, listedFrom: snap.listedFrom };
     } finally {
       globalThis.fetch = realFetch;
     }
@@ -756,6 +772,37 @@ test("request budget: child calls count against the parent, abort stops work", (
     // In address order: wallet and acct00..acct11 get 3 pages each, acct12 one, the rest none.
     assert.ok(c1.sigs.includes("acct11:2:0") && !c1.sigs.some((x) => /^acct1[2-9]/.test(x)), c1.sigs.slice(0, 3).join(","));
     assert.ok(c1.reasons.includes("Too many token accounts to read in one statement"));
+    assert.equal(c1.listedFrom, null); // accounts left unread: no time bounds what is missing
+  });
+
+  // Listing bounds for a cut statement: token accounts that fail, or a signature without a block time.
+  const listing = async (tag, { accountsFail = false, undated = false } = {}) => {
+    process.env.PAYSLIP_CACHE_DIR = mkdtempSync(path.join(tmpdir(), "payslip-bounds-"));
+    const wallet = ("Bounds" + tag).padEnd(43, "B");
+    globalThis.fetch = async (_url, init) => {
+      const { method, params } = JSON.parse(init.body);
+      const json = (body) => new Response(JSON.stringify(body), { status: 200 });
+      if (method === "getTokenAccountsByOwner") return json(accountsFail ? { error: { code: -32010 } } : { result: { value: [] } });
+      if (params[1].before) return json({ result: [] });
+      const page = [{ signature: `${tag}:new`, blockTime: T0 + 5000, err: null }];
+      if (undated) page.push({ signature: `${tag}:undated`, blockTime: 0, err: null });
+      return json({ result: page });
+    };
+    try {
+      return await coveredSignatures(wallet, T0, T0 + 86400, new Budget(500, 60_000));
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  };
+  const whole = await listing("whole");
+  const noAccounts = await listing("noacc", { accountsFail: true });
+  const noTime = await listing("notime", { undated: true });
+  test("listing bounds: a complete listing reaches the period start; failed token accounts or a block time of 0 leave it unbounded", () => {
+    assert.equal(whole.listedFrom, T0);
+    assert.equal(noAccounts.listedFrom, null);
+    assert.equal(noAccounts.truncated, true);
+    assert.equal(noTime.listedFrom, null);
+    assert.deepEqual(noTime.sigs.map((s) => s.signature), ["notime:new"]);
   });
 }
 
