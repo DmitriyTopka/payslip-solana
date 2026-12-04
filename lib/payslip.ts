@@ -10,6 +10,7 @@ import { fetchIncoming } from "./incoming";
 import { statementKey } from "./jobs";
 import { poolHistory, priceFromSeries, priceUsdAt, stableSeries, tokenMeta, type Series, type TokenInfo } from "./price";
 import { realisableUsd } from "./realisable";
+import { kopek } from "./statement";
 import { EMPTY_POOL_USD, exclusionReason, noPoolReason, rowWarnings, type PoolHistory } from "./spam";
 import { SERIES_COINS, isSeriesPriced } from "./stables";
 import type { Computing, Currency, FxRate, IncomingTransfer, Payslip, PayslipRow, PriceSource } from "./types";
@@ -234,10 +235,11 @@ export async function buildPayslip(address: string, from: string, to: string, cu
       }
     });
 
-    // 7. Totals. Rounded to the kopek so repeated runs compare exactly.
+    // 7. Totals: the sum of the row values as shown, each rounded to the kopek, so a total
+    // always equals the sum of its rows and repeated runs compare exactly.
     const ok = rows.filter((r) => r.status === "ok");
     const notPriced = rows.filter((r) => r.status === "not_priced").length;
-    const sum = (f: (r: PayslipRow) => number | null) => Math.round(ok.reduce((s, r) => s + (f(r) ?? 0), 0) * 100) / 100;
+    const sum = (f: (r: PayslipRow) => number | null) => kopek(ok.reduce((s, r) => s + kopek(f(r) ?? 0), 0));
     const cut = scan.truncated;
     return {
       status: "ready",
