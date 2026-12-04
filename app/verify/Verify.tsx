@@ -37,6 +37,8 @@ const STATE = {
 
 const when = (ts: string) => new Date(Number(ts) * 1000).toISOString().slice(0, 16).replace("T", " ");
 
+
+const INVOICE_HELP = "The transaction carries the reference key of this invoice, derived from the wallet and the invoice number. The recheck derives it again and looks for it. It shows which invoice the payment refers to, not who paid.";
 export default function Verify() {
   const [payload, setPayload] = useState<LinkPayload | null>(null);
   const [edited, setEdited] = useState<{ c: Canon; row: number } | null>(null);
@@ -180,7 +182,10 @@ export default function Verify() {
                       <td className="py-2 pr-4 whitespace-nowrap">
                         <a className="underline underline-offset-2" href={`https://solscan.io/tx/${r.signature}`} target="_blank" rel="noreferrer">{when(r.ts)}</a>
                       </td>
-                      <td className="py-2 pr-4" title={r.mint}>{symbolOf(r)}</td>
+                      <td className="py-2 pr-4" title={r.mint}>
+                        {symbolOf(r)}
+                        {r.invoice && <div className="text-xs text-slate-500" title={INVOICE_HELP}>Paid · invoice {r.invoice}</div>}
+                      </td>
                       <td className="py-2 pr-4 text-right">{show(r.amount)}</td>
                       <td className="py-2 pr-4 text-right">{r.usdPrice ? `$${fmtPrice(r.usdPrice)}` : "-"}</td>
                       <td className="py-2 pr-4 text-right">{r.fiatValue != null ? fmtFiat(r.fiatValue) : "not priced"}</td>

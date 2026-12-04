@@ -71,7 +71,14 @@ function Row({ r, currency }: { r: PayslipRow; currency: Currency }) {
           from {r.sender ? (
             <a className="underline underline-offset-2" href={`https://solscan.io/account/${r.sender}`} target="_blank" rel="noreferrer">{short(r.sender)}</a>
           ) : "the wallet itself"}{" "}
-          <span className="text-slate-400">({r.senderLabel})</span>
+          {r.invoice ? (
+            <span className="ml-1 rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-800">
+              {r.senderLabel}
+              <Help k="invoice" />
+            </span>
+          ) : (
+            <span className="text-slate-400">({r.senderLabel})</span>
+          )}
         </div>
       </td>
       <td className="py-3 pr-4 text-xs text-slate-600 max-w-xs">
@@ -98,7 +105,7 @@ function Row({ r, currency }: { r: PayslipRow; currency: Currency }) {
   );
 }
 
-const HELP = {"realisable": "Realisable: roughly what you could have sold this for. Tokens listed on CoinGecko count at market value. Other tokens count at no more than 2% of what their pool traded in the day before the payment.", "nbu": "NBU rate: the official US dollar rate of the National Bank of Ukraine for the payment day (Kyiv date).", "pool": "Pool: a place on a Solana exchange where this token trades. Small tokens are priced from the last trade in their main pool.", "excluded": "Excluded: tiny amounts under one cent and tokens that look like spam (not listed on CoinGecko and barely traded). They are not counted in totals.", "market": "Market value: the token price near the payment time, converted with the CoinGecko market rate of the US dollar for that day."} as const;
+const HELP = {"invoice": "Invoice: the payment link of this invoice adds a reference key to the transaction, derived from your wallet and the invoice number. The key moves no money and signs nothing. Finding it here means the payment refers to this invoice. It does not show who paid: anyone can pay with the link.", "realisable": "Realisable: roughly what you could have sold this for. Tokens listed on CoinGecko count at market value. Other tokens count at no more than 2% of what their pool traded in the day before the payment.", "nbu": "NBU rate: the official US dollar rate of the National Bank of Ukraine for the payment day (Kyiv date).", "pool": "Pool: a place on a Solana exchange where this token trades. Small tokens are priced from the last trade in their main pool.", "excluded": "Excluded: tiny amounts under one cent and tokens that look like spam (not listed on CoinGecko and barely traded). They are not counted in totals.", "market": "Market value: the token price near the payment time, converted with the CoinGecko market rate of the US dollar for that day."} as const;
 
 // Small "?" with a plain-language tooltip.
 function Help({ k }: { k: keyof typeof HELP }) {
@@ -226,7 +233,10 @@ export default function Statement({ demoWallet }: { demoWallet?: string | null }
             <h2 className="text-lg font-semibold text-slate-900">
               Requested period {data.from} to {data.to}
             </h2>
-            <p className="font-mono text-xs text-slate-500">{data.address}</p>
+            <p className="font-mono text-xs text-slate-500">
+              {data.address}{" "}
+              <a href={`/invoice#to=${data.address}&currency=${data.currency}`} className="ml-2 font-sans text-slate-600 underline underline-offset-2 hover:text-slate-900">Send an invoice</a>
+            </p>
           </div>
 
           <p className={`mb-3 rounded-lg px-4 py-2 text-xs ${data.scan.truncated ? "bg-amber-50 text-amber-800" : "bg-slate-100 text-slate-600"}`}>

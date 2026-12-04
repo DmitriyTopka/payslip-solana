@@ -30,6 +30,15 @@ export async function marketRate(currency: Currency, date: string, budget?: Budg
   return { rate: p[c] / p.usd, date, source: "coingecko", endpoint: cgPath(q), link: "https://www.coingecko.com/en/coins/usd-coin/historical_data" };
 }
 
+// Price of 1 USDC in the fiat now, with the time CoinGecko last updated it (unix seconds).
+export async function usdcQuote(currency: Currency, budget?: Budget): Promise<{ price: number; at: number } | null> {
+  const c = currency.toLowerCase();
+  const j = await cg<Record<string, Record<string, number>>>(`/simple/price?ids=usd-coin&vs_currencies=${c}&include_last_updated_at=true`, 60_000, budget);
+  const p = j["usd-coin"];
+  if (!p?.[c]) return null;
+  return { price: p[c], at: p.last_updated_at ?? Math.floor(Date.now() / 1000) };
+}
+
 // Official National Bank of Ukraine rate for a date.
 export async function nbuRate(date: string, budget?: Budget): Promise<FxRate | null> {
   const ymd = date.replace(/-/g, "");
