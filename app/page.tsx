@@ -224,7 +224,7 @@ export default function Home() {
 
           {(data.scan.truncated || data.scan.rowLimitHit) && (
             <p className="mt-4 text-xs text-amber-700">
-              This wallet is busy. Only the latest {data.scan.signaturesScanned} transactions in the period were read. Pick a shorter period for a full statement.
+              This statement is incomplete: it hit a size or time limit after reading {data.scan.signaturesScanned} transactions. Pick a shorter period for a full statement.
             </p>
           )}
 

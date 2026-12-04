@@ -1,3 +1,5 @@
+import { BudgetError } from "@/lib/budget";
+import { HttpError } from "@/lib/http";
 import { buildPayslip } from "@/lib/payslip";
 import { CURRENCIES, type Currency } from "@/lib/types";
 
@@ -6,8 +8,35 @@ export const maxDuration = 300;
 const ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-function bad(message: string) {
-  return Response.json({ error: message }, { status: 400 });
+// Simple in-memory limit: 10 statements per minute per client IP.
+const RATE_LIMIT = 10;
+const WINDOW_MS = 60_000;
+const hits = new Map<string, number[]>();
+function allow(ip: string) {
+  const now = Date.now();
+  const list = (hits.get(ip) ?? []).filter((t) => now - t < WINDOW_MS);
+  if (list.length >= RATE_LIMIT) {
+    hits.set(ip, list);
+    return false;
+  }
+  list.push(now);
+  hits.set(ip, list);
+  if (hits.size > 5000) for (const [k, v] of hits) if (!v.some((t) => now - t < WINDOW_MS)) hits.delete(k);
+  return true;
+}
+function clientIp(req: Request) {
+  return req.headers.get("x-forwarded-for")?.split(",")[0].trim() || req.headers.get("x-real-ip") || "local";
+}
+
+function bad(message: string, status = 400) {
+  return Response.json({ error: message }, { status });
+}
+
+// Logs never carry query strings, headers or the API key.
+function safeLog(e: unknown) {
+  if (e instanceof HttpError) console.error(`payslip failed: HTTP ${e.status} ${e.where}`);
+  else if (e instanceof BudgetError) console.error(`payslip stopped: ${e.kind}`);
+  else console.error(`payslip failed: ${(e as Error)?.name ?? "Error"}`);
 }
 
 export async function GET(req: Request) {
@@ -24,11 +53,13 @@ export async function GET(req: Request) {
   if (to > today) return bad("The end date is in the future.");
   if ((Date.parse(to) - Date.parse(from)) / 86400_000 > 366) return bad("Pick a period of one year or less.");
   if (!CURRENCIES.includes(currency)) return bad(`Currency must be one of ${CURRENCIES.join(", ")}.`);
+  if (!allow(clientIp(req))) return bad("Too many statements in a minute. Wait a little and try again.", 429);
 
   try {
-    return Response.json(await buildPayslip(address, from, to, currency));
+    return Response.json(await buildPayslip(address, from, to, currency, req.signal));
   } catch (e) {
-    console.error("payslip failed", e);
-    return Response.json({ error: "Could not build the statement right now. Try again in a minute." }, { status: 502 });
+    safeLog(e);
+    if (e instanceof BudgetError && e.kind === "aborted") return bad("Request cancelled.", 499);
+    return bad("Could not build the statement right now. Try again in a minute.", 502);
   }
 }

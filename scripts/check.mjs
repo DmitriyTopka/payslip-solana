@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { incomingFromTx, SOL_MINT } from "../lib/incomeRule.ts";
 import { exclusionReason } from "../lib/spam.ts";
 import { constantProductOutUsd } from "../lib/realisable.ts";
+import { Budget, BudgetError } from "../lib/budget.ts";
 
 const fx = JSON.parse(readFileSync(new URL("./fixtures/transactions.json", import.meta.url), "utf8"));
 const W = fx.wallet;
@@ -62,6 +63,19 @@ test("constant product: small sale ~ market minus fee, large sale much less", ()
   const big = constantProductOutUsd(1000, 1, 2000); // dump the whole USD side worth
   assert.ok(big < 500, String(big));
   assert.equal(constantProductOutUsd(0, 1, 1000), 0);
+});
+
+test("request budget: child calls count against the parent, abort stops work", () => {
+  const parent = new Budget(5, 60000);
+  const child = parent.child(10, 60000);
+  for (let i = 0; i < 5; i++) child.spend();
+  assert.throws(() => child.spend(), BudgetError);
+  assert.equal(parent.calls, 5);
+  const ac = new AbortController();
+  const b = new Budget(100, 60000, ac.signal);
+  ac.abort();
+  assert.throws(() => b.spend(), (e) => e instanceof BudgetError && e.kind === "aborted");
+  assert.throws(() => new Budget(100, -1).spend(), (e) => e.kind === "deadline");
 });
 
 console.log(`\n${passed} checks passed`);
