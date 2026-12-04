@@ -1,0 +1,112 @@
+// Invoices paid with a Solana Pay transfer request. No database: the reference key of invoice n
+// for a recipient is derived from both, so the statement finds the invoice in a transaction by
+// itself. A reference is any 32 bytes put into the transaction as a read-only account; it moves
+// nothing and signs nothing. It shows that the transaction points at this invoice, not who paid.
+// Pure and isomorphic: used by the page, the statement and the recheck.
+import { sha256 } from "@noble/hashes/sha2.js";
+import bs58 from "bs58";
+import { incomingFromTx, type ParsedTx } from "./incomeRule";
+
+export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+export const MAX_INVOICE = 500; // invoice numbers a statement looks for, 1..500
+const REF_PREFIX = "payslip-invoice-v1:";
+const USDC_DP = 6;
+
+export const validInvoiceNumber = (n: number) => Number.isInteger(n) && n >= 1 && n <= MAX_INVOICE;
+
+export function invoiceRef(recipient: string, n: number): string {
+  return bs58.encode(sha256(new TextEncoder().encode(`${REF_PREFIX}${recipient}:${n}`)));
+}
+
+// ref -> invoice number for one wallet, 500 local hashes, kept for the last few wallets.
+const refMaps = new Map<string, Map<string, number>>();
+function refsOf(wallet: string): Map<string, number> {
+  let m = refMaps.get(wallet);
+  if (!m) {
+    m = new Map();
+    for (let n = 1; n <= MAX_INVOICE; n++) m.set(invoiceRef(wallet, n), n);
+    if (refMaps.size >= 50) refMaps.delete(refMaps.keys().next().value!);
+    refMaps.set(wallet, m);
+  }
+  return m;
+}
+
+const keysOf = (tx: ParsedTx) => tx.transaction.message.accountKeys.map((k) => (typeof k === "string" ? k : k.pubkey));
+
+// Every invoice number of `wallet` the transaction refers to, smallest first.
+export function invoicesIn(tx: ParsedTx, wallet: string): number[] {
+  const refs = refsOf(wallet);
+  const out = new Set<number>();
+  for (const k of keysOf(tx)) {
+    const n = refs.get(k);
+    if (n) out.add(n);
+  }
+  return [...out].sort((a, b) => a - b);
+}
+
+// The invoice a USDC payment to `wallet` was made for, or null.
+export function invoiceOf(tx: ParsedTx, wallet: string, mint: string): number | null {
+  if (mint !== USDC_MINT) return null;
+  return invoicesIn(tx, wallet)[0] ?? null;
+}
+
+// USDC for a fiat amount at a USDC price in that fiat, rounded up to the cent so the payment is
+// never below the invoice.
+export function usdcFor(fiat: number, usdcPrice: number): string {
+  if (!(fiat > 0) || !(usdcPrice > 0)) return "0";
+  return (Math.ceil((fiat / usdcPrice) * 100 - 1e-9) / 100).toFixed(2);
+}
+
+// Decimal without exponent or trailing zeros, as the Solana Pay spec asks.
+export function payAmount(amount: string | number): string {
+  const s = Number(amount).toFixed(USDC_DP).replace(/0+$/, "").replace(/\.$/, "");
+  return s;
+}
+
+// Solana Pay transfer request: solana:<recipient>?amount=&spl-token=&reference=&label=&message=
+export function solanaPayUrl(o: { recipient: string; amount: string | number; reference: string; label: string; message: string }): string {
+  const q = [
+    `amount=${payAmount(o.amount)}`,
+    `spl-token=${USDC_MINT}`,
+    `reference=${o.reference}`,
+    `label=${encodeURIComponent(o.label)}`,
+    `message=${encodeURIComponent(o.message)}`,
+  ];
+  return `solana:${o.recipient}?${q.join("&")}`;
+}
+
+export const invoiceUrl = (recipient: string, n: number, amount: string | number) =>
+  solanaPayUrl({ recipient, amount, reference: invoiceRef(recipient, n), label: "Payslip", message: `Invoice ${n}` });
+
+// USDC this transaction pays `recipient` for invoice n (0 if it does not refer to the invoice).
+export function paidForInvoice(tx: ParsedTx, recipient: string, n: number): number {
+  if (!invoicesIn(tx, recipient).includes(n)) return 0;
+  return incomingFromTx(tx, recipient)
+    .filter((t) => t.mint === USDC_MINT)
+    .reduce((s, t) => s + t.amount, 0);
+}
+
+export type InvoiceStatus =
+  | { status: "paid"; amount: number; expected: number; time: number; signature: string }
+  | { status: "less"; amount: number; expected: number; time: number; signature: string }
+  | { status: "none"; expected: number };
+
+// Payments found for one invoice, summed; compared in USDC base units.
+export function invoiceStatus(txs: ParsedTx[], recipient: string, n: number, expected: number): InvoiceStatus {
+  let units = 0;
+  let last: { time: number; signature: string } | null = null;
+  const seen = new Set<string>();
+  for (const tx of txs) {
+    if (!tx.meta || tx.meta.err || seen.has(tx.transaction.signatures[0])) continue;
+    seen.add(tx.transaction.signatures[0]);
+    const paid = paidForInvoice(tx, recipient, n);
+    if (!(paid > 0)) continue;
+    units += Math.round(paid * 10 ** USDC_DP);
+    const time = tx.blockTime ?? 0;
+    if (!last || time >= last.time) last = { time, signature: tx.transaction.signatures[0] };
+  }
+  if (!last) return { status: "none", expected };
+  const amount = units / 10 ** USDC_DP;
+  const status = units >= Math.round(expected * 10 ** USDC_DP) ? "paid" : "less";
+  return { status, amount, expected, ...last };
+}
