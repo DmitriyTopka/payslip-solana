@@ -1,10 +1,10 @@
 // Builds one payslip: incoming payments -> USD price with source -> fiat (market, NBU) -> realisable.
 import { Budget, BudgetError } from "./budget";
-import { dateOf, marketRate, nbuRate } from "./fiat";
+import { dateOf, kyivDateOf, marketRate, nbuRate } from "./fiat";
 import { fetchIncoming } from "./incoming";
-import { priceUsdAt, tokenMeta, type TokenInfo } from "./price";
+import { poolHistory, priceUsdAt, tokenMeta, type TokenInfo } from "./price";
 import { realisableUsd } from "./realisable";
-import { exclusionReason } from "./spam";
+import { EMPTY_POOL_USD, exclusionReason, noPoolReason } from "./spam";
 import type { Currency, FxRate, Payslip, PayslipRow, TokenMeta } from "./types";
 
 export const MAX_PRICED_ROWS = 60;
@@ -52,7 +52,7 @@ export async function buildPayslip(address: string, from: string, to: string, cu
       signature: t.signature, time: t.time, mint: t.mint, symbol: t.mint.slice(0, 4) + "...", amount: t.amount,
       sender: t.sender, senderLabel: "unknown sender", invoice: null,
       price: { status: "not_priced" }, valueUsd: null, valueFiatMarket: null, valueFiatNbu: null,
-      realisableFiat: null, realisableNote: null, fxMarket: null, fxNbu: null, status: "not_priced", reason: null,
+      realisableFiat: null, realisableNote: null, note: null, fxMarket: null, fxNbu: null, status: "not_priced", reason: null,
     };
     if (stopped) {
       rows.push({ ...row, reason: stopped });
@@ -63,8 +63,8 @@ export async function buildPayslip(address: string, from: string, to: string, cu
       row.symbol = info.meta.symbol;
       endpoints.add("/onchain/networks/solana/tokens/{mint}/info");
       endpoints.add("/onchain/networks/solana/tokens/{mint}/pools");
-      // Unverified tokens are excluded before spending calls on a price.
-      const early = exclusionReason(info.meta, null);
+      // A token with no listing and no pool at all is spam; everything else is judged after the price.
+      const early = noPoolReason(info.meta.coinId, info.pools.length);
       if (early) {
         rows.push({ ...row, status: "excluded", reason: early });
         continue;
@@ -83,7 +83,7 @@ export async function buildPayslip(address: string, from: string, to: string, cu
         continue;
       }
       const day = dateOf(t.time);
-      const [m, n] = await Promise.all([fx(day), currency === "UAH" ? nbu(day) : Promise.resolve(null)]);
+      const [m, n] = await Promise.all([fx(day), currency === "UAH" ? nbu(kyivDateOf(t.time)) : Promise.resolve(null)]);
       const usd = t.amount * price.usd;
       const real = realisableUsd(t.amount, price);
       row.valueUsd = usd;
@@ -94,7 +94,13 @@ export async function buildPayslip(address: string, from: string, to: string, cu
       row.valueFiatNbu = n ? usd * n.rate : null;
       row.realisableFiat = m && real.usd != null ? real.usd * m.rate : null;
       row.realisableNote = real.note;
-      const dust = exclusionReason(info.meta, usd);
+      let history = null;
+      if (!info.meta.coinId) {
+        history = await poolHistory(info, t.time, budget);
+        endpoints.add("/onchain/networks/solana/pools/{pool}/ohlcv/hour");
+        if (price.route === "pool" && (price.reserveUsdNow ?? 0) < EMPTY_POOL_USD) row.note = "Pool is empty now, price from its history";
+      }
+      const dust = exclusionReason({ coinId: info.meta.coinId, valueUsd: usd, history });
       if (dust) rows.push({ ...row, status: "excluded", reason: dust });
       else if (!m) rows.push({ ...row, status: "not_priced", reason: `No ${currency} market rate for ${day}` });
       else rows.push({ ...row, status: "ok" });
@@ -116,7 +122,9 @@ export async function buildPayslip(address: string, from: string, to: string, cu
     totals: {
       market: sum((r) => r.valueFiatMarket),
       nbu: currency === "UAH" ? sum((r) => r.valueFiatNbu) : null,
+      nbuIncomplete: currency === "UAH" && ok.some((r) => r.valueFiatNbu == null),
       realisable: sum((r) => r.realisableFiat),
+      realisableIncomplete: ok.some((r) => r.realisableFiat == null),
       counts: { ok: ok.length, not_priced: rows.filter((r) => r.status === "not_priced").length, excluded: rows.filter((r) => r.status === "excluded").length },
     },
     scan: { signaturesScanned: scan.signaturesScanned, truncated, rowLimitHit },

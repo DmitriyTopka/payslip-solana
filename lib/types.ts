@@ -52,6 +52,7 @@ export type PayslipRow = {
   valueFiatNbu: number | null; // UAH only
   realisableFiat: number | null;
   realisableNote: string | null;
+  note: string | null; // e.g. "Pool is empty now, price from its history"
   fxMarket: FxRate | null;
   fxNbu: FxRate | null;
   status: RowStatus;
@@ -76,7 +77,9 @@ export type Payslip = {
   totals: {
     market: number;
     nbu: number | null;
+    nbuIncomplete: boolean; // some rows had no NBU rate, total is not the full sum
     realisable: number;
+    realisableIncomplete: boolean; // some rows have no realisable estimate
     counts: { ok: number; not_priced: number; excluded: number };
   };
   scan: { signaturesScanned: number; truncated: boolean; rowLimitHit: boolean };

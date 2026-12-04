@@ -3,8 +3,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { incomingFromTx, SOL_MINT } from "../lib/incomeRule.ts";
-import { exclusionReason } from "../lib/spam.ts";
-import { constantProductOutUsd } from "../lib/realisable.ts";
+import { exclusionReason, historyFromCandles, noPoolReason } from "../lib/spam.ts";
+import { constantProductOutUsd, realisableUsd } from "../lib/realisable.ts";
 import { Budget, BudgetError } from "../lib/budget.ts";
 
 const fx = JSON.parse(readFileSync(new URL("./fixtures/transactions.json", import.meta.url), "utf8"));
@@ -58,18 +58,35 @@ test("tiny SOL from a bot is income, then excluded as dust", () => {
   assert.equal(r[0].amount, 0.00001);
   assert.equal(r[0].sender, fx.payer);
   const usd = r[0].amount * 230; // ~$0.0023
-  const reason = exclusionReason({ coinId: "solana", gtScore: 90, maxReserveUsd: 1e7 }, usd);
+  const reason = exclusionReason({ coinId: "solana", valueUsd: usd });
   assert.match(reason, /Dust/);
 });
 test("USDC worth $25 is kept", () => {
-  assert.equal(exclusionReason({ coinId: "usd-coin", gtScore: 95, maxReserveUsd: 1e7 }, 25), null);
+  assert.equal(exclusionReason({ coinId: "usd-coin", valueUsd: 25 }), null);
 });
-test("unlisted token with low trust score is excluded", () => {
-  assert.match(exclusionReason({ coinId: null, gtScore: 5, maxReserveUsd: 10000 }, 100), /trust score 5/);
-  assert.match(exclusionReason({ coinId: null, gtScore: null, maxReserveUsd: 10000 }, null), /unknown/);
+
+// Hourly candles [ts, o, h, l, c, volumeUsd] before a payment at T.
+const T = 1763635320;
+const hourly = (vols, lastOffsetH = 1) => vols.map((v, i) => [T - (lastOffsetH + i) * 3600, 1, 1, 1, 1, v]);
+test("unlisted token from a pool that is dead now is kept when it traded before the payment", () => {
+  const h = historyFromCandles(hourly([400, 300, 500]), T);
+  assert.equal(h.volume24hUsd, 1200);
+  assert.equal(exclusionReason({ coinId: null, valueUsd: 812, history: h }), null);
+  // empty pool now: price stays, realisable is unknown, not zero
+  const r = realisableUsd(100, { status: "ok", route: "pool", usd: 8.12, reserveUsdNow: 52.9 });
+  assert.equal(r.usd, null);
+  assert.match(r.note, /empty/);
 });
-test("unlisted token with only thin pools is excluded", () => {
-  assert.match(exclusionReason({ coinId: null, gtScore: 40, maxReserveUsd: 120 }, 50), /under \$500/);
+test("unlisted token with thin volume, stale trades or tiny value is excluded", () => {
+  assert.match(exclusionReason({ coinId: null, valueUsd: 50, history: historyFromCandles(hourly([200, 100]), T) }), /traded only \$300/);
+  assert.match(exclusionReason({ coinId: null, valueUsd: 50, history: historyFromCandles(hourly([900, 900], 8), T) }), /no trades in the 6 h/);
+  assert.match(exclusionReason({ coinId: null, valueUsd: 0.5, history: historyFromCandles(hourly([2000]), T) }), /under \$1/);
+  assert.match(exclusionReason({ coinId: null, valueUsd: 50, history: null }), /no trading history/);
+  assert.match(noPoolReason(null, 0), /no trading pool/);
+  assert.equal(noPoolReason("bonk", 0), null);
+});
+test("candles older than 24 h do not count as volume", () => {
+  assert.equal(historyFromCandles([[T - 30 * 3600, 1, 1, 1, 1, 5000]], T).volume24hUsd, 0);
 });
 test("constant product: small sale ~ market minus fee, large sale much less", () => {
   const small = constantProductOutUsd(1, 1, 1_000_000);

@@ -2,6 +2,7 @@
 import type { PriceSource } from "./types";
 
 export const POOL_FEE = 0.0025;
+const EMPTY_POOL_USD = 500; // same threshold as spam.ts, kept local so this file has no runtime imports
 
 // Pure math: sell `amount` tokens priced `priceUsd` into a pool holding `reserveUsd` in total
 // (half on each side). Returns USD out.
@@ -16,6 +17,7 @@ export function constantProductOutUsd(amount: number, priceUsd: number, reserveU
 export function realisableUsd(amount: number, price: PriceSource): { usd: number | null; note: string | null } {
   if (price.status !== "ok" || !price.usd) return { usd: null, note: null };
   if (price.route === "coin") return { usd: amount * price.usd, note: "Liquid market, same as market value" };
+  if ((price.reserveUsdNow ?? 0) < EMPTY_POOL_USD) return { usd: null, note: "Pool is empty now, so a sale price cannot be estimated" };
   const out = constantProductOutUsd(amount, price.usd, price.reserveUsdNow ?? 0);
   return { usd: out, note: "Estimated sale into this pool at today's liquidity (historical liquidity not available)" };
 }

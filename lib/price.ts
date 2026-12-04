@@ -1,6 +1,7 @@
 // USD price of a token at a moment, with the source a human can recheck.
 import { BudgetError, type Budget } from "./budget";
-import { cg, cgPath, hasKey, onchain, onchainPath } from "./coingecko";
+import { cg, cgPath, onchain, onchainPath } from "./coingecko";
+import { historyFromCandles, type PoolHistory } from "./spam";
 import { FOREVER } from "./http";
 import type { PriceSource, TokenMeta } from "./types";
 
@@ -43,7 +44,7 @@ async function coinRoute(coinId: string, ts: number, budget: Budget): Promise<Pr
   // Hour-aligned window so payments in the same hour share one call.
   const start = Math.floor(ts / 3600) * 3600 - 3600;
   const end = start + 3 * 3600;
-  const q = `/coins/${coinId}/market_chart/range?vs_currency=usd&from=${start}&to=${end}${hasKey() ? "&interval=5m" : ""}`;
+  const q = `/coins/${coinId}/market_chart/range?vs_currency=usd&from=${start}&to=${end}`;
   const isPast = end * 1000 < Date.now() - HOUR;
   const r = await cg<Chart>(q, isPast ? FOREVER : 5 * 60_000, budget);
   const pts = (r.prices ?? []).map(([t, v]) => [Math.round(t / 1000), v]);
@@ -74,9 +75,35 @@ async function poolRoute(mint: string, pool: GtPool, ts: number, budget: Budget)
   return { status: "ok", ...base, usd: best[4], pointTs: best[0], gapMin: Math.round((ts - best[0]) / 60) };
 }
 
+export const MAX_GAP_MIN = 60;
+
+// A price point more than an hour away from the payment is not used.
+function checkGap(p: PriceSource): PriceSource {
+  if (p.status !== "ok" || p.gapMin == null || Math.abs(p.gapMin) <= MAX_GAP_MIN) return p;
+  const h = Math.abs(p.gapMin) / 60;
+  const span = h < 48 ? `${h.toFixed(1)} h` : `${Math.round(h / 24)} days`;
+  return { ...p, status: "not_priced", usd: undefined, reason: `Nearest price is ${span} away from the payment (limit ${MAX_GAP_MIN} min)` };
+}
+
+// Hourly candles of the best pool for the 24 h before the payment. Past data never changes.
+export async function poolHistory(token: TokenInfo, ts: number, budget: Budget): Promise<PoolHistory | null> {
+  const pool = token.pools[0];
+  if (!pool) return null;
+  const isBase = pool.relationships.base_token.data.id === `solana_${token.meta.mint}`;
+  const hourEnd = Math.floor(ts / 3600) * 3600 + 3600;
+  const q = `/networks/solana/pools/${pool.attributes.address}/ohlcv/hour?aggregate=1&before_timestamp=${hourEnd}&limit=25&currency=usd&token=${isBase ? "base" : "quote"}`;
+  const isPast = hourEnd * 1000 < Date.now() - HOUR;
+  const o = await onchain<GtOhlcv>(q, isPast ? FOREVER : 5 * 60_000, budget);
+  return historyFromCandles(o?.data?.attributes?.ohlcv_list ?? [], ts);
+}
+
 // Route coin first (CoinGecko id), else the most liquid pool. Never returns a zero price.
 // Budget errors propagate so the caller can stop the whole statement.
 export async function priceUsdAt(token: TokenInfo, ts: number, budget: Budget): Promise<PriceSource> {
+  return checkGap(await rawPriceUsdAt(token, ts, budget));
+}
+
+async function rawPriceUsdAt(token: TokenInfo, ts: number, budget: Budget): Promise<PriceSource> {
   const { meta, pools } = token;
   if (meta.coinId) {
     try {
