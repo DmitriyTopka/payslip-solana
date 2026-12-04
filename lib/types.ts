@@ -10,6 +10,7 @@ export type IncomingTransfer = {
   amount: number; // ui units
   sender: string | null; // fee payer, if not the wallet itself
   invoice?: number | null; // invoice number this USDC payment refers to (lib/invoice)
+  invoiceRefs?: number[]; // set when it refers to several invoices: ambiguous, counts for none
 };
 
 export type PriceSource = {

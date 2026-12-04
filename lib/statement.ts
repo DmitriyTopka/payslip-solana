@@ -3,7 +3,7 @@
 // the server (recheck). No secrets here.
 import { ed25519 } from "@noble/curves/ed25519.js";
 import bs58 from "bs58";
-import { MAX_INVOICE, USDC_MINT } from "./invoice";
+import { ambiguousText, MAX_INVOICE, USDC_MINT } from "./invoice";
 import { DUST_USD } from "./spam";
 import { STABLES } from "./stables";
 import { CURRENCIES, type Currency, type Payslip, type PayslipRow } from "./types";
@@ -334,6 +334,7 @@ export function compareRow(link: CanonRow, fresh: FreshRow | undefined): RowChec
     const n = Number(link.invoice);
     if (link.mint !== USDC_MINT) reasons.push(`invoice ${n} is set on a payment that is not USDC`);
     else if (!(fresh.invoices ?? []).includes(n)) reasons.push(`this transaction does not refer to invoice ${n}`);
+    else if ((fresh.invoices ?? []).length > 1) reasons.push(`invoice ${n} is not counted: ${ambiguousText(fresh.invoices!)}`);
   }
   const amt = fixed(fresh.amount ?? 0, AMOUNT_DP)!;
   if (amt !== link.amount) reasons.push(`amount on chain is ${show(amt)}, link says ${show(link.amount)}`);

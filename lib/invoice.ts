@@ -44,10 +44,15 @@ export function invoicesIn(tx: ParsedTx, wallet: string): number[] {
   return [...out].sort((a, b) => a - b);
 }
 
-// The invoice a USDC payment to `wallet` was made for, or null.
+// A transaction counts for an invoice only when it refers to exactly one invoice of the wallet.
+// One that refers to several is ambiguous and counts for none of them.
+export const ambiguousText = (ns: number[]) => `ambiguous: references invoices ${ns.join(", ")}`;
+
+// The invoice a USDC payment to `wallet` was made for, or null (none, or ambiguous).
 export function invoiceOf(tx: ParsedTx, wallet: string, mint: string): number | null {
   if (mint !== USDC_MINT) return null;
-  return invoicesIn(tx, wallet)[0] ?? null;
+  const ns = invoicesIn(tx, wallet);
+  return ns.length === 1 ? ns[0] : null;
 }
 
 // USDC for a fiat amount at a USDC price in that fiat, rounded up to the cent so the payment is
@@ -78,35 +83,44 @@ export function solanaPayUrl(o: { recipient: string; amount: string | number; re
 export const invoiceUrl = (recipient: string, n: number, amount: string | number) =>
   solanaPayUrl({ recipient, amount, reference: invoiceRef(recipient, n), label: "Payslip", message: `Invoice ${n}` });
 
-// USDC this transaction pays `recipient` for invoice n (0 if it does not refer to the invoice).
+// USDC this transaction pays `recipient` for invoice n: 0 unless invoice n is the only invoice of
+// the recipient it refers to.
 export function paidForInvoice(tx: ParsedTx, recipient: string, n: number): number {
-  if (!invoicesIn(tx, recipient).includes(n)) return 0;
+  const ns = invoicesIn(tx, recipient);
+  if (ns.length !== 1 || ns[0] !== n) return 0;
   return incomingFromTx(tx, recipient)
     .filter((t) => t.mint === USDC_MINT)
     .reduce((s, t) => s + t.amount, 0);
 }
 
+// `notes`: transactions that were left out (ambiguous), and a search that could not finish
+// ("not checked fully"), so "none" or "less" may not be the whole story.
+type Common = { expected: number; complete: boolean; notes: string[] };
 export type InvoiceStatus =
-  | { status: "paid"; amount: number; expected: number; time: number; signature: string }
-  | { status: "less"; amount: number; expected: number; time: number; signature: string }
-  | { status: "none"; expected: number };
+  | ({ status: "paid"; amount: number; time: number; signature: string } & Common)
+  | ({ status: "less"; amount: number; time: number; signature: string } & Common)
+  | ({ status: "none" } & Common);
 
 // Payments found for one invoice, summed; compared in USDC base units.
-export function invoiceStatus(txs: ParsedTx[], recipient: string, n: number, expected: number): InvoiceStatus {
+export function invoiceStatus(txs: ParsedTx[], recipient: string, n: number, expected: number, complete = true, notes: string[] = []): InvoiceStatus {
+  notes = [...notes];
   let units = 0;
   let last: { time: number; signature: string } | null = null;
   const seen = new Set<string>();
   for (const tx of txs) {
     if (!tx.meta || tx.meta.err || seen.has(tx.transaction.signatures[0])) continue;
     seen.add(tx.transaction.signatures[0]);
+    const ns = invoicesIn(tx, recipient);
+    if (ns.length > 1 && ns.includes(n)) notes.push(`${tx.transaction.signatures[0].slice(0, 8)}... left out, ${ambiguousText(ns)}`);
     const paid = paidForInvoice(tx, recipient, n);
     if (!(paid > 0)) continue;
     units += Math.round(paid * 10 ** USDC_DP);
     const time = tx.blockTime ?? 0;
     if (!last || time >= last.time) last = { time, signature: tx.transaction.signatures[0] };
   }
-  if (!last) return { status: "none", expected };
+  if (!complete) notes.push("not checked fully: the call budget ran out before every transaction was looked at");
+  if (!last) return { status: "none", expected, complete, notes };
   const amount = units / 10 ** USDC_DP;
   const status = units >= Math.round(expected * 10 ** USDC_DP) ? "paid" : "less";
-  return { status, amount, expected, ...last };
+  return { status, amount, expected, complete, notes, ...last };
 }

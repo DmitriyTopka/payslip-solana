@@ -5,7 +5,7 @@ import { orderTokenAccounts, parseTokenAccounts, type TokenAccountInfo } from ".
 import { Budget, BudgetError } from "./budget";
 import { cachedJson, FOREVER, snapshotGet, snapshotSet } from "./http";
 import { incomingFromTx, type ParsedTx } from "./incomeRule";
-import { invoiceOf, invoiceRef, invoiceStatus, type InvoiceStatus } from "./invoice";
+import { invoiceRef, invoicesIn, invoiceStatus, USDC_MINT, type InvoiceStatus } from "./invoice";
 import { ClientBusy, JobsBusy, runWorkers, startOrJoin } from "./jobs";
 import type { IncomingTransfer } from "./types";
 
@@ -219,19 +219,84 @@ export async function readTransaction(signature: string, budget: Budget): Promis
   return tx;
 }
 
-// Newest signatures that mention an address (e.g. an invoice reference), without failed ones.
-export async function recentSignatures(addr: string, limit: number, budget: Budget): Promise<{ signature: string; blockTime: number | null }[]> {
-  const page = await rpc<SigInfo[]>("getSignaturesForAddress", [addr, { limit }], 30_000, budget, RPC_HISTORY());
-  return page.filter((s) => !s.err).map((s) => ({ signature: s.signature, blockTime: s.blockTime }));
+// Payment status of invoice n. Anyone can send junk transactions that mention a reference, so
+// the reference alone is not read through: its signatures are listed (no transaction reads), the
+// recipient's USDC accounts are listed back to the oldest of them, and only transactions in both
+// lists are read. When a limit stops the search, the answer says "not checked fully".
+export const INVOICE_LIMITS = { page: 1000, refPages: 10, accountPages: 10, reads: 50 };
+type Limits = typeof INVOICE_LIMITS;
+
+async function signaturePages(addr: string, budget: Budget, lim: Limits, maxPages: number, stopBefore?: number) {
+  const sigs: SigInfo[] = [];
+  let before: string | undefined;
+  for (let p = 0; p < maxPages; p++) {
+    let page: SigInfo[];
+    try {
+      page = await rpc<SigInfo[]>("getSignaturesForAddress", [addr, { limit: lim.page, ...(before ? { before } : {}) }], 30_000, budget, RPC_HISTORY());
+    } catch (e) {
+      if (outOfBudget(e)) return { sigs, complete: false }; // keep what was listed
+      throw e;
+    }
+    if (!page.length) return { sigs, complete: HISTORY_ARCHIVAL() };
+    sigs.push(...page);
+    if (stopBefore != null && page.some((s) => s.blockTime && s.blockTime < stopBefore)) return { sigs, complete: true };
+    before = page[page.length - 1].signature;
+  }
+  return { sigs, complete: false };
 }
 
-// Payment status of invoice n: transactions that mention its reference (newest 20), read in
-// full; only USDC that reaches the recipient in them counts.
-export const INVOICE_TX_LIMIT = 20;
-export async function checkInvoice(recipient: string, n: number, expected: number, budget: Budget): Promise<InvoiceStatus> {
-  const sigs = await recentSignatures(invoiceRef(recipient, n), INVOICE_TX_LIMIT, budget);
-  const txs = await Promise.all(sigs.map((s) => readTransaction(s.signature, budget)));
-  return invoiceStatus(txs.filter((t): t is ParsedTx => t != null), recipient, n, expected);
+const outOfBudget = (e: unknown) => e instanceof BudgetError && e.kind !== "aborted";
+
+async function usdcAccountsOf(owner: string, budget: Budget): Promise<string[] | null> {
+  for (const url of [RPC(), RPC_ACCOUNTS()]) {
+    try {
+      const r = await rpc<TokenAccounts>("getTokenAccountsByOwner", [owner, { mint: USDC_MINT }, { encoding: "jsonParsed" }], 60_000, budget, url);
+      return r.value.map((v) => v.pubkey);
+    } catch (e) {
+      if (outOfBudget(e)) return null;
+      if (!(e instanceof RpcError)) throw e;
+    }
+  }
+  return null;
+}
+
+export async function checkInvoice(recipient: string, n: number, expected: number, budget: Budget, lim: Limits = INVOICE_LIMITS): Promise<InvoiceStatus> {
+  let complete = true;
+  const ref = await signaturePages(invoiceRef(recipient, n), budget, lim, lim.refPages);
+  if (!ref.complete) complete = false;
+  const refSigs = new Map(ref.sigs.filter((s) => !s.err).map((s) => [s.signature, s.blockTime ?? 0]));
+  if (!refSigs.size) return invoiceStatus([], recipient, n, expected, complete);
+  const times = [...refSigs.values()];
+  const oldest = times.every((t) => t > 0) ? Math.min(...times) : undefined;
+  const accounts = await usdcAccountsOf(recipient, budget);
+  let candidates: string[];
+  if (accounts == null) {
+    complete = false; // the USDC accounts could not be listed: read the reference's own list instead
+    candidates = [...refSigs.keys()];
+  } else {
+    const inBoth = new Set<string>();
+    for (const a of accounts) {
+      const hist = await signaturePages(a, budget, lim, lim.accountPages, oldest);
+      if (!hist.complete) complete = false;
+      for (const s of hist.sigs) if (!s.err && refSigs.has(s.signature)) inBoth.add(s.signature);
+    }
+    candidates = [...inBoth];
+  }
+  candidates.sort((x, y) => (refSigs.get(y) ?? 0) - (refSigs.get(x) ?? 0));
+  if (candidates.length > lim.reads) {
+    complete = false;
+    candidates = candidates.slice(0, lim.reads);
+  }
+  const txs = await Promise.all(
+    candidates.map((sig) =>
+      readTransaction(sig, budget).catch((e) => {
+        if (!outOfBudget(e) && !(e instanceof RpcError)) throw e;
+        complete = false;
+        return null;
+      }),
+    ),
+  );
+  return invoiceStatus(txs.filter((t): t is ParsedTx => t != null), recipient, n, expected, complete);
 }
 
 export type ScanProgress = { transactionsRead: number | null; transactionsTotal: number | null };
@@ -264,7 +329,12 @@ function readTransactions(owner: JobOwner, key: string, wallet: string, snap: Sn
         // Fast RPC first; it keeps only recent transactions, older ones come from the archival RPC.
         let tx = await rpc<ParsedTx | null>("getTransaction", params, ttl, b);
         if (!tx && RPC_TX() !== RPC()) tx = await rpc<ParsedTx | null>("getTransaction", params, ttl, b, RPC_TX());
-        if (tx) out.push(...incomingFromTx(tx, wallet).map((t) => ({ ...t, invoice: invoiceOf(tx, wallet, t.mint) })));
+        if (tx) {
+          for (const t of incomingFromTx(tx, wallet)) {
+            const refs = t.mint === USDC_MINT ? invoicesIn(tx, wallet) : [];
+            out.push({ ...t, invoice: refs.length === 1 ? refs[0] : null, ...(refs.length > 1 ? { invoiceRefs: refs } : {}) });
+          }
+        }
         else {
           unreadable++;
           unreadTimes.push(s.blockTime);

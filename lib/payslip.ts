@@ -6,6 +6,7 @@ import { Budget, BudgetError } from "./budget";
 import { hasKey } from "./coingecko";
 import { dateOf, kyivDateOf, marketRate, nbuRate } from "./fiat";
 import { isTransient } from "./http";
+import { ambiguousText } from "./invoice";
 import { fetchIncoming } from "./incoming";
 import { statementKey } from "./jobs";
 import { poolHistory, priceFromSeries, priceUsdAt, stableSeries, tokenMeta, type Series, type TokenInfo } from "./price";
@@ -56,7 +57,7 @@ function classify(e: unknown): "retry" | "unavailable" {
 function emptyRow(t: IncomingTransfer): PayslipRow {
   return {
     signature: t.signature, time: t.time, mint: t.mint, symbol: t.mint.slice(0, 4) + "...", amount: t.amount,
-    sender: t.sender, senderLabel: t.invoice ? `Paid · invoice ${t.invoice}` : "unknown sender", invoice: t.invoice ? String(t.invoice) : null,
+    sender: t.sender, senderLabel: t.invoice ? `Paid · invoice ${t.invoice}` : t.invoiceRefs ? ambiguousText(t.invoiceRefs) : "unknown sender", invoice: t.invoice ? String(t.invoice) : null,
     price: { status: "not_priced" }, valueUsd: null, valueFiatMarket: null, valueFiatNbu: null,
     realisableFiat: null, realisableNote: null, note: null, listed: true, fxMarket: null, fxNbu: null, status: "not_priced", reason: null,
   };

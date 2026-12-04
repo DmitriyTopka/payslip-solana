@@ -658,29 +658,91 @@ test("request budget: child calls count against the parent, abort stops work", (
       assert.throws(() => st.validateCanon(x), st.DamagedLink, String(bad));
     }
   });
-  // Payment status: 40 USDC arrived with the reference of invoice 7.
-  globalThis.fetch = invNet;
-  let statusLess, statusPaid, statusNone;
-  try {
-    statusLess = await checkInvoice(recipientA, 7, 441.31, new Budget(50, 20_000));
-    statusPaid = await checkInvoice(recipientA, 7, 40, new Budget(50, 20_000));
-    statusNone = await checkInvoice(recipientA, 9, 40, new Budget(50, 20_000)); // no reference of invoice 9 in it
-  } finally {
-    globalThis.fetch = realFetch;
-  }
-  test("invoice status: paid, paid less, not paid yet", () => {
-    assert.equal(statusLess.status, "less");
-    assert.equal(statusLess.amount, 40);
-    assert.equal(statusLess.expected, 441.31);
-    assert.equal(statusLess.signature, invSig);
-    assert.equal(statusPaid.status, "paid");
-    assert.equal(statusPaid.amount, 40);
-    assert.equal(statusNone.status, "none");
+  // Payment status. The reference is flooded with junk; the payment is found through the
+  // recipient's USDC account, and only transactions in both lists are read.
+  const ataA = "UsdcAtaOfRecipientAAAAAAAAAAAAAAAAAAAAAAAAA";
+  const junk = (i) => ({ signature: `junk${i}`.padEnd(88, "J"), blockTime: T + 100 - i, err: null });
+  const statusNet = (refSigs, { reads }) => async (url, init) => {
+    const { method, params } = init?.body ? JSON.parse(init.body) : {};
+    const sigJson = (list) => json({ result: list });
+    if (method === "getTokenAccountsByOwner") return json({ result: { value: params[1]?.mint === fx.usdc ? [{ pubkey: ataA }] : [] } });
+    if (method === "getSignaturesForAddress") {
+      const list = params[0] === ataA ? [{ signature: invSig, blockTime: T, err: null }, { signature: "older".padEnd(88, "O"), blockTime: T - 5000, err: null }] : refSigs(params[0]);
+      const from = params[1].before ? list.findIndex((s) => s.signature === params[1].before) + 1 : 0;
+      return sigJson(list.slice(from, from + params[1].limit));
+    }
+    if (method === "getTransaction") {
+      reads.push(params[0]);
+      return json({ result: params[0] === invSig ? { ...invTx, blockTime: T } : null });
+    }
+    return invNet(url, init);
+  };
+  const flood = Array.from({ length: 25 }, (_, i) => junk(i));
+  const ref7 = (addr) => (addr === refA7 ? [...flood.slice(0, 12), { signature: invSig, blockTime: T, err: null }, ...flood.slice(12)] : []);
+  const small = { page: 5, refPages: 10, accountPages: 3, reads: 10 };
+  const statusOn = async (refSigs, n, expected, lim = small, budget = new Budget(200, 20_000)) => {
+    const reads = [];
+    globalThis.fetch = statusNet(refSigs, { reads });
+    try {
+      return { r: await checkInvoice(recipientA, n, expected, budget, lim), reads };
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  };
+  const sLess = await statusOn(ref7, 7, 441.31);
+  const sPaid = await statusOn(ref7, 7, 40);
+  const sNone = await statusOn(() => [], 9, 40);
+  const sCut = await statusOn(ref7, 7, 40, { ...small, refPages: 2 }); // the reference list is longer than the limit
+  const ref11 = inv.invoiceRef(recipientA, 11);
+  const sBudget = await statusOn((addr) => (addr === ref11 ? flood : []), 11, 40, small, new Budget(3, 20_000)); // calls run out on a long list
+  test("invoice status: paid, paid less, not paid yet; junk on the reference is listed, not read", () => {
+    assert.equal(sLess.r.status, "less");
+    assert.equal(sLess.r.amount, 40);
+    assert.equal(sLess.r.expected, 441.31);
+    assert.equal(sLess.r.signature, invSig);
+    assert.equal(sLess.r.complete, true);
+    assert.equal(sPaid.r.status, "paid");
+    assert.deepEqual([...sLess.reads, ...sPaid.reads].filter((x) => x.startsWith("junk")), []); // 25 junk transactions never read
+    assert.equal(sNone.r.status, "none");
+    assert.equal(sNone.r.complete, true);
     assert.equal(inv.invoiceStatus([invTx], recipientA, 7, 40.000001).status, "less"); // compared in base units
     const invTx2 = JSON.parse(JSON.stringify(invTx).replaceAll(invSig, "9".repeat(87) + "S"));
     assert.equal(inv.invoiceStatus([invTx, invTx2], recipientA, 7, 80).status, "paid"); // two payments add up
     assert.equal(inv.invoiceStatus([invTx, invTx], recipientA, 7, 80).status, "less"); // the same one is counted once
     assert.equal(inv.invoiceStatus([], recipientA, 7, 1).status, "none");
+  });
+  test("invoice status: a search stopped by the page limit or the call budget says 'not checked fully'", () => {
+    assert.equal(sCut.r.complete, false);
+    assert.ok(sCut.r.notes.some((t) => t.startsWith("not checked fully")), sCut.r.notes.join("; "));
+    assert.equal(sBudget.r.complete, false);
+    assert.equal(sBudget.r.status, "none");
+    assert.ok(sBudget.r.notes.some((t) => t.startsWith("not checked fully")));
+  });
+  // One transaction that refers to invoices 3 and 7 of the same recipient counts for neither.
+  const ambSig = "A".repeat(87) + "S";
+  const ambTx = JSON.parse(JSON.stringify(invTx).replaceAll(invSig, ambSig));
+  ambTx.transaction.message.accountKeys.push({ pubkey: inv.invoiceRef(recipientA, 3), signer: false, writable: false });
+  const ambVariant = variant("Amb");
+  const ambVariantTx = JSON.parse(JSON.stringify(ambVariant.tx));
+  for (const k of [3, 7]) ambVariantTx.transaction.message.accountKeys.push({ pubkey: inv.invoiceRef(ambVariant.wallet, k), signer: false, writable: false });
+  const ambSp = await run(mock(ambVariantTx, "ok"), ambVariant.wallet);
+  const ambC = JSON.parse(JSON.stringify(c));
+  ambC.rows[0].signature = ambSig;
+  ambC.rows[0].invoice = "7";
+  const ambFresh = await recheckOn(mock(ambTx, "ok"), ambC);
+  const ambCheck = st.checkRows(ambC, ambFresh.rows)[0];
+  test("a transaction that refers to two invoices of one recipient is ambiguous: no invoice in the statement, red on recheck, no payment", () => {
+    assert.deepEqual(inv.invoicesIn(ambTx, recipientA), [3, 7]);
+    assert.equal(inv.invoiceOf(ambTx, recipientA, fx.usdc), null);
+    assert.equal(inv.paidForInvoice(ambTx, recipientA, 7), 0);
+    assert.equal(inv.paidForInvoice(ambTx, recipientA, 3), 0);
+    const s7 = inv.invoiceStatus([ambTx], recipientA, 7, 40);
+    assert.equal(s7.status, "none");
+    assert.ok(s7.notes.some((t) => t.endsWith("ambiguous: references invoices 3, 7")), s7.notes.join("; "));
+    assert.equal(ambSp.rows[0].invoice, null);
+    assert.equal(ambSp.rows[0].senderLabel, "ambiguous: references invoices 3, 7");
+    assert.equal(ambCheck.ok, false);
+    assert.ok(ambCheck.reasons.includes("invoice 7 is not counted: ambiguous: references invoices 3, 7"), ambCheck.reasons.join("; "));
   });
 
   // Recheck API: signature first, period checks, repeats, a row outside the period.
