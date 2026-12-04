@@ -39,22 +39,35 @@ function hostGapMs(host: string): number {
 }
 
 // Helius free plan: 10 requests per second for the whole key. One token bucket for the whole
-// server (every job and request shares it): 8 per second, bursts of 2 at most, so no one-second
-// window sees more than 10.
+// server (every job and request shares it), bursts of 2 at most. The rate adapts: it starts at
+// 8 per second, halves on a 429 and goes up by one after 10 answers in a row without one.
 export const HELIUS_HOST = "mainnet.helius-rpc.com";
 export const HELIUS_RPS = 8;
+const HELIUS_MIN_RPS = 1;
 const HELIUS_BURST = 2;
 const bucket = { tokens: HELIUS_BURST, at: Date.now() };
-export async function takeToken(rps = HELIUS_RPS, now = () => Date.now()): Promise<void> {
+const helius = { rps: HELIUS_RPS, streak: 0 };
+export const heliusRate = () => helius.rps;
+export function noteHelius(outcome: "ok" | "limited" | "other") {
+  if (outcome === "limited") {
+    helius.rps = Math.max(HELIUS_MIN_RPS, helius.rps / 2);
+    helius.streak = 0;
+  } else if (outcome === "ok" && ++helius.streak >= 10) {
+    helius.rps = Math.min(HELIUS_RPS, helius.rps + 1);
+    helius.streak = 0;
+  }
+}
+export async function takeToken(rps?: number, now = () => Date.now()): Promise<void> {
   for (;;) {
+    const r = rps ?? helius.rps; // read again on every turn: a 429 elsewhere slows this caller too
     const t = now();
-    bucket.tokens = Math.min(HELIUS_BURST, bucket.tokens + ((t - bucket.at) / 1000) * rps);
+    bucket.tokens = Math.min(HELIUS_BURST, bucket.tokens + ((t - bucket.at) / 1000) * r);
     bucket.at = t;
     if (bucket.tokens >= 1) {
       bucket.tokens -= 1;
       return;
     }
-    await sleep(Math.ceil(((1 - bucket.tokens) / rps) * 1000));
+    await sleep(Math.ceil(((1 - bucket.tokens) / r) * 1000));
   }
 }
 
@@ -125,7 +138,7 @@ export class HttpError extends Error {
   }
 }
 
-type Opts = { ttlMs: number; headers?: Record<string, string>; body?: string; cacheNull?: boolean; budget?: Budget };
+type Opts = { ttlMs: number; headers?: Record<string, string>; body?: string; cacheNull?: boolean; budget?: Budget; noStore?: boolean };
 
 const NOT_FOUND_TTL_MS = 3600_000; // a 404 may turn into data later
 const CALL_TIMEOUT_MS = 10_000;
@@ -177,6 +190,7 @@ async function acquire(host: string) {
   active.set(host, (active.get(host) ?? 0) + 1);
 }
 function release(host: string, outcome: "ok" | "limited" | "other") {
+  if (host === HELIUS_HOST) noteHelius(outcome);
   const a = ADAPTIVE[host];
   if (!a) return;
   active.set(host, (active.get(host) ?? 1) - 1);
@@ -317,6 +331,37 @@ async function attempt<T>(url: string, k: string, opts: Opts, i: number, left: (
   if (!r.ok) throw new HttpError(r.status, url);
   const data = await r.json();
   mark("ok");
-  await writeCache(k, data);
+  if (!opts.noStore) await writeCache(k, data);
   return { done: true, value: data as T };
+}
+
+// JSON-RPC batch: several calls of one method in one HTTP request (Helius accepts up to 100
+// getTransaction per request). Each call is cached under the same key as when sent alone, so
+// single and batched reads share the cache. Each call not in cache pays one call of the budget.
+export type RpcItem<T> = { jsonrpc?: string; id?: number; result?: T; error?: { code?: number } };
+export async function cachedRpcBatch<T>(url: string, method: string, items: { params: unknown[]; ttlMs: number }[], budget?: Budget): Promise<RpcItem<T>[]> {
+  const singles = items.map((it) => JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: it.params }));
+  const out: RpcItem<T>[] = new Array(items.length);
+  const miss: number[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const hit = await readCache(keyOf(url, singles[i]), items[i].ttlMs);
+    if (hit) out[i] = hit.data as RpcItem<T>;
+    else miss.push(i);
+  }
+  if (!miss.length) return out;
+  for (let j = 0; j < miss.length; j++) budget?.spend();
+  const body = JSON.stringify(miss.map((i, j) => ({ jsonrpc: "2.0", id: j, method, params: items[i].params })));
+  const p = fetchJson<RpcItem<T>[] | RpcItem<T>>(url, keyOf(url, body), { ttlMs: 0, body, noStore: true });
+  const answer = budget ? await waitFor(p, budget) : await p;
+  // A batch refused as a whole comes back as one error object: every call gets it.
+  const list = Array.isArray(answer) ? answer : miss.map(() => answer);
+  const byId = new Map(list.map((x, j) => [typeof x.id === "number" ? x.id : j, x]));
+  for (let j = 0; j < miss.length; j++) {
+    const i = miss[j];
+    const x = byId.get(j) ?? { error: { code: -1 } };
+    const single = { jsonrpc: "2.0", id: 1, ...(x.error ? { error: x.error } : { result: x.result ?? null }) } as RpcItem<T>;
+    out[i] = single;
+    if (!x.error) await writeCache(keyOf(url, singles[i]), single);
+  }
+  return out;
 }

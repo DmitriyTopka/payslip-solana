@@ -3,7 +3,7 @@
 // so the same request always covers the same transactions.
 import { orderTokenAccounts, parseTokenAccounts, type TokenAccountInfo } from "./accounts";
 import { Budget, BudgetError } from "./budget";
-import { cachedJson, FOREVER, maskKey, snapshotGet, snapshotSet } from "./http";
+import { cachedJson, cachedRpcBatch, FOREVER, maskKey, snapshotGet, snapshotSet } from "./http";
 import { incomingFromTx, type ParsedTx } from "./incomeRule";
 import { invoiceRef, invoicesIn, invoiceStatus, USDC_MINT, type InvoiceStatus } from "./invoice";
 import { ClientBusy, JobsBusy, runWorkers, startOrJoin } from "./jobs";
@@ -48,12 +48,34 @@ async function rpc<T>(method: string, params: unknown[], ttlMs: number, budget: 
   return j.result as T;
 }
 
+// For a past period: signatures newer than its end are skipped first, 1000 per call, without
+// counting towards MAX_TX or the page caps, so coverage starts at the end of the period, not
+// today. Returns the cursor (the last newer signature), or unreached after REWIND_PAGES calls.
+export const REWIND_PAGE = 1000;
+export const REWIND_PAGES = 50; // up to 50 000 newer signatures per address
+async function rewind(addr: string, toTs: number, budget: Budget): Promise<{ before?: string; unreached: boolean }> {
+  let before: string | undefined;
+  for (let i = 0; i < REWIND_PAGES; i++) {
+    const page = await rpc<SigInfo[]>("getSignaturesForAddress", [addr, { limit: REWIND_PAGE, ...(before ? { before } : {}) }], 10 * 60_000, budget, RPC_HISTORY());
+    let k = -1;
+    while (k + 1 < page.length && (page[k + 1].blockTime == null || page[k + 1].blockTime! > toTs)) k++;
+    if (k >= 0) before = page[k].signature;
+    if (k < page.length - 1 || !page.length) return { before, unreached: false };
+  }
+  return { before, unreached: true };
+}
+
 // Pages of signatures of one address, newest first, fetched until the answer is known
 // (an empty page, a signature older than the period, MAX_TX collected) or maxPages.
 // Which of these pages count is decided later by replay(), in a fixed address order.
-async function pagesOf(addr: string, fromTs: number, toTs: number, budget: Budget, maxPages: number): Promise<SigInfo[][]> {
+async function pagesOf(addr: string, fromTs: number, toTs: number, budget: Budget, maxPages: number): Promise<{ pages: SigInfo[][]; unreached: boolean }> {
   const pages: SigInfo[][] = [];
   let before: string | undefined;
+  if (toTs < Date.now() / 1000 - 300) {
+    const r = await rewind(addr, toTs, budget);
+    if (r.unreached) return { pages, unreached: true };
+    before = r.before;
+  }
   let inPeriod = 0;
   while (pages.length < maxPages && inPeriod < MAX_TX) {
     const page = await rpc<SigInfo[]>(
@@ -69,7 +91,7 @@ async function pagesOf(addr: string, fromTs: number, toTs: number, budget: Budge
     inPeriod += page.filter((s) => s.blockTime != null && s.blockTime <= toTs && !s.err).length;
     before = page[page.length - 1].signature;
   }
-  return pages;
+  return { pages, unreached: false };
 }
 
 // Signatures of one address inside the period from its first `allowed` pages. Pure.
@@ -114,7 +136,7 @@ type Snapshot = { sigs: { signature: string; blockTime: number }[]; truncated: b
 
 // Lists the covered transactions once and freezes the list (10 min for a period that ends now).
 export async function coveredSignatures(wallet: string, fromTs: number, toTs: number, budget: Budget): Promise<Snapshot> {
-  const name = `scan:v5:${maskKey(RPC_HISTORY())}:${wallet}:${fromTs}:${toTs}`;
+  const name = `scan:v6:${maskKey(RPC_HISTORY())}:${wallet}:${fromTs}:${toTs}`;
   const live = toTs * 1000 > Date.now() - 3600_000;
   const snap = await snapshotGet<Snapshot>(name, live ? 10 * 60_000 : FOREVER);
   if (snap) return snap;
@@ -154,6 +176,7 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
   let capped = false; // the page cap, not the data, ended the listing
   const bySig = new Map<string, SigInfo>();
   let skipped = 0;
+  let unreached = 0; // addresses with more than REWIND_PAGES pages of newer signatures
   let historyFrom: number | null = null; // latest "history starts here" among incomplete addresses
   // Addresses are fetched LIST_PARALLEL at a time (a mainnet-beta page takes about 6 s), but the
   // MAX_TOTAL_PAGES pages are handed out in address order, as if read one by one: who answers
@@ -179,8 +202,14 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
         bound(null);
         return;
       }
+      if (r.value.unreached) {
+        unreached++;
+        truncated = true;
+        bound(null);
+        return;
+      }
       const allowed = Math.min(MAX_PAGES, MAX_TOTAL_PAGES - pagesUsed);
-      const { sigs, complete, oldestSeen, used, atMax, undated, sourceEnd } = replay(r.value, allowed, fromTs, toTs, HISTORY_ARCHIVAL());
+      const { sigs, complete, oldestSeen, used, atMax, undated, sourceEnd } = replay(r.value.pages, allowed, fromTs, toTs, HISTORY_ARCHIVAL());
       pagesUsed += used;
       if (undated) bound(null);
       if (!complete && sourceEnd) {
@@ -196,6 +225,7 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
     });
   }
   if (historyFrom != null) reasons.push(`History before ${ddmm(historyFrom)} is not available from this data source`);
+  if (unreached) reasons.push(`More than ${(REWIND_PAGES * REWIND_PAGE).toLocaleString("en-US")} newer transactions on ${unreached === 1 ? "one address" : `${unreached} addresses`}: this period could not be reached`);
   if (skipped) reasons.push(`${skipped} token ${skipped === 1 ? "account" : "accounts"} could not be read`);
   if (capped) reasons.push("Too many token accounts to read in one statement");
   const sorted = [...bySig.values()].sort((x, y) => (y.blockTime ?? 0) - (x.blockTime ?? 0) || (x.signature < y.signature ? -1 : 1));
@@ -308,6 +338,8 @@ export type ScanProgress = { transactionsRead: number | null; transactionsTotal:
 
 type ReadResult = { out: IncomingTransfer[]; unreadable: number; unreadTimes: number[] };
 export const TX_WORKERS = 16; // mainnet-beta concurrency is capped adaptively in lib/http
+export const TX_BATCH = 10; // getTransaction per Helius request
+const BATCH_WORKERS = 4;
 const JOB_DEADLINE_MS = 10 * 60_000;
 
 // Who a background reader belongs to: the client IP and its statement (address, period, currency).
@@ -324,33 +356,45 @@ function readTransactions(owner: JobOwner, key: string, wallet: string, snap: Sn
     const out: IncomingTransfer[] = [];
     let unreadable = 0;
     const unreadTimes: number[] = [];
-    await runWorkers(snap.sigs, TX_WORKERS, signal, async (s, workerSignal) => {
-      // The shared worker signal stops every worker on the first fatal error.
-      const b = new Budget(12, JOB_DEADLINE_MS, workerSignal, budget);
-      const fresh = s.blockTime > Date.now() / 1000 - 300; // may not be final yet
-      try {
-        const params = [s.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: "finalized" }];
-        const ttl = fresh ? 60_000 : FOREVER;
-        // Fast RPC first; it keeps only recent transactions, older ones come from the archival RPC.
-        let tx = await rpc<ParsedTx | null>("getTransaction", params, ttl, b);
-        if (!tx && RPC_TX() !== RPC()) tx = await rpc<ParsedTx | null>("getTransaction", params, ttl, b, RPC_TX());
-        if (tx) {
-          for (const t of incomingFromTx(tx, wallet)) {
-            const refs = t.mint === USDC_MINT ? invoicesIn(tx, wallet) : [];
-            out.push({ ...t, invoice: refs.length === 1 ? refs[0] : null, ...(refs.length > 1 ? { invoiceRefs: refs } : {}) });
-          }
+    const collect = (tx: ParsedTx | null, s: { blockTime: number }) => {
+      if (tx) {
+        for (const t of incomingFromTx(tx, wallet)) {
+          const refs = t.mint === USDC_MINT ? invoicesIn(tx, wallet) : [];
+          out.push({ ...t, invoice: refs.length === 1 ? refs[0] : null, ...(refs.length > 1 ? { invoiceRefs: refs } : {}) });
         }
-        else {
-          unreadable++;
-          unreadTimes.push(s.blockTime);
-        }
-      } catch (e) {
-        if (!(e instanceof RpcError)) throw e;
+      } else {
         unreadable++;
         unreadTimes.push(s.blockTime);
       }
       progress.read++;
-    });
+    };
+    const txParams = (signature: string) => [signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: "finalized" }];
+    const ttlOf = (s: { blockTime: number }) => (s.blockTime > Date.now() / 1000 - 300 ? 60_000 : FOREVER); // a fresh one may not be final yet
+    if (RPC() === HELIUS() && RPC_TX() === RPC()) {
+      // Helius takes getTransaction in batches: 10 per request, one rate token per request.
+      const chunks: (typeof snap.sigs)[] = [];
+      for (let i = 0; i < snap.sigs.length; i += TX_BATCH) chunks.push(snap.sigs.slice(i, i + TX_BATCH));
+      await runWorkers(chunks, BATCH_WORKERS, signal, async (chunk, workerSignal) => {
+        const b = new Budget(chunk.length * 6, JOB_DEADLINE_MS, workerSignal, budget);
+        const answers = await cachedRpcBatch<ParsedTx | null>(RPC(), "getTransaction", chunk.map((s) => ({ params: txParams(s.signature), ttlMs: ttlOf(s) })), b);
+        chunk.forEach((s, k) => collect(answers[k].error ? null : answers[k].result ?? null, s));
+      });
+    } else {
+      await runWorkers(snap.sigs, TX_WORKERS, signal, async (s, workerSignal) => {
+        // The shared worker signal stops every worker on the first fatal error.
+        const b = new Budget(12, JOB_DEADLINE_MS, workerSignal, budget);
+        let tx: ParsedTx | null = null;
+        try {
+          const ttl = ttlOf(s);
+          // Fast RPC first; it keeps only recent transactions, older ones come from the archival RPC.
+          tx = await rpc<ParsedTx | null>("getTransaction", txParams(s.signature), ttl, b);
+          if (!tx && RPC_TX() !== RPC()) tx = await rpc<ParsedTx | null>("getTransaction", txParams(s.signature), ttl, b, RPC_TX());
+        } catch (e) {
+          if (!(e instanceof RpcError)) throw e;
+        }
+        collect(tx, s);
+      });
+    }
     return { out, unreadable, unreadTimes };
   });
 }

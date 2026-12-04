@@ -24,10 +24,13 @@ export function allow(ip: string) {
   return true;
 }
 // Platform-set headers only; the left X-Forwarded-For entry is client-controlled.
+// Without them the app runs on its own (npm run dev, or npm run build && npm start on a laptop):
+// every request counts as one client, "local". Only on Vercel, where the platform always sets
+// the header, a request without it is refused.
 export function clientIp(req: Request): string | null {
   const ip = req.headers.get("x-vercel-forwarded-for")?.split(",")[0].trim() || req.headers.get("x-real-ip")?.trim();
   if (ip) return ip;
-  return process.env.NODE_ENV !== "production" ? "local" : null;
+  return process.env.VERCEL ? null : "local";
 }
 
 // Global cap on statements built at the same time: at most 3, counting both requests in

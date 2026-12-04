@@ -1077,4 +1077,130 @@ test("request budget: child calls count against the parent, abort stops work", (
   });
 }
 
+// f3-1: local client, adaptive Helius rate, batched reads, a past period behind newer transactions.
+{
+  const { clientIp } = await import("../lib/guard.ts");
+  const http = await import("../lib/http.ts");
+  const incoming = await import("../lib/incoming.ts");
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  const realFetch = globalThis.fetch;
+  const env = { VERCEL: process.env.VERCEL, NODE_ENV: process.env.NODE_ENV };
+  const ipOf = (headers, vercel, nodeEnv = "production") => {
+    if (vercel) process.env.VERCEL = "1";
+    else delete process.env.VERCEL;
+    process.env.NODE_ENV = nodeEnv;
+    try {
+      return clientIp(new Request("http://localhost:3000/api/payslip", { headers }));
+    } finally {
+      if (env.VERCEL === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = env.VERCEL;
+      process.env.NODE_ENV = env.NODE_ENV;
+    }
+  };
+  test("npm start on a laptop (production, no platform headers) is one local client; only on Vercel a missing header is refused", () => {
+    assert.equal(ipOf({}, false), "local");
+    assert.equal(ipOf({}, false, "development"), "local");
+    assert.equal(ipOf({}, true), null);
+    assert.equal(ipOf({ "x-real-ip": "10.0.0.7" }, true), "10.0.0.7");
+    assert.equal(ipOf({ "x-forwarded-for": "6.6.6.6" }, true), null); // client-controlled header is ignored
+  });
+
+  test("Helius rate adapts: 8 per second, halves on a 429, back up after runs of successes", () => {
+    assert.equal(http.heliusRate(), 8);
+    http.noteHelius("limited");
+    assert.equal(http.heliusRate(), 4);
+    http.noteHelius("limited");
+    http.noteHelius("limited");
+    http.noteHelius("limited");
+    assert.equal(http.heliusRate(), 1); // floor
+    for (let i = 0; i < 10; i++) http.noteHelius("ok");
+    assert.equal(http.heliusRate(), 2);
+    for (let i = 0; i < 100; i++) http.noteHelius("ok");
+    assert.equal(http.heliusRate(), 8); // ceiling
+  });
+
+  // Batched reads on Helius: 23 transactions in 3 requests, each cached as if read alone.
+  const fakeKey = "11111111-2222-3333-4444-555555555555";
+  process.env.HELIUS_API_KEY = fakeKey;
+  process.env.PAYSLIP_CACHE_DIR = mkdtempSync(path.join(tmpdir(), "payslip-batch-"));
+  const T0 = Date.UTC(2025, 10, 20) / 1000;
+  const bodies = [];
+  const tx = (sig) => ({ blockTime: T0 + 100, transaction: { signatures: [sig], message: { accountKeys: [] } }, meta: { err: null, preBalances: [], postBalances: [] } });
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    bodies.push(body);
+    const json = (x) => new Response(JSON.stringify(x), { status: 200 });
+    if (Array.isArray(body)) return json(body.map((b) => (b.params[0] === "batch:5" ? { jsonrpc: "2.0", id: b.id, error: { code: -32009 } } : { jsonrpc: "2.0", id: b.id, result: tx(b.params[0]) })));
+    if (body.method === "getTokenAccountsByOwner") return json({ result: { value: [] } });
+    if (body.method === "getSignaturesForAddress") return json({ result: body.params[1].before ? [] : Array.from({ length: 23 }, (_, i) => ({ signature: `batch:${i}`, blockTime: T0 + 100 - i, err: null })) });
+    if (body.method === "getTransaction") return json({ result: tx(body.params[0]) });
+    return json({});
+  };
+  let scan, again;
+  try {
+    scan = await incoming.fetchIncoming("Batch".padEnd(43, "B"), T0, T0 + 86400, new Budget(200, 20_000));
+    const before = bodies.length;
+    again = await incoming.readTransaction("batch:3", new Budget(5, 5_000));
+    again = { tx: again, calls: bodies.length - before };
+  } finally {
+    globalThis.fetch = realFetch;
+    delete process.env.HELIUS_API_KEY;
+  }
+  test("Helius: getTransaction goes in batches of 10, one bad item is one unreadable transaction, and the single-read cache is shared", () => {
+    const batches = bodies.filter(Array.isArray);
+    assert.deepEqual(batches.map((b) => b.length).sort((a, b) => b - a), [10, 10, 3]);
+    assert.equal(bodies.filter((b) => !Array.isArray(b) && b.method === "getTransaction").length, 0);
+    assert.equal(scan.signaturesScanned, 23);
+    assert.deepEqual(scan.unreadTimes, [T0 + 95]);
+    assert.equal(again.calls, 0);
+    assert.equal(again.tx.transaction.signatures[0], "batch:3");
+  });
+
+  // A past period behind newer transactions: they are skipped 1000 at a time and do not count.
+  const newer = 2500;
+  const toTs = T0 + 86400;
+  const sigAt = (i, nNewer) => (i < nNewer ? { signature: `new:${i}`, blockTime: toTs + 100000 - i, err: null } : i < nNewer + 5 ? { signature: `in:${i - nNewer}`, blockTime: toTs - 10 - (i - nNewer), err: null } : i === nNewer + 5 ? { signature: "old", blockTime: T0 - 10, err: null } : null);
+  const pastNet = (nNewer, calls) => async (_url, init) => {
+    const body = JSON.parse(init.body);
+    const json = (x) => new Response(JSON.stringify({ result: x }), { status: 200 });
+    if (body.method === "getTokenAccountsByOwner") return json({ value: [] });
+    calls.push(body.params[1].limit);
+    const start = body.params[1].before ? Number(body.params[1].before.split(":")[1]) + (body.params[1].before.startsWith("in:") ? nNewer : 0) + 1 : 0;
+    const out = [];
+    for (let i = start; i < start + body.params[1].limit; i++) {
+      const s = sigAt(i, nNewer);
+      if (!s) break;
+      out.push(s);
+    }
+    return json(out);
+  };
+  const listPast = async (tag, nNewer) => {
+    process.env.PAYSLIP_CACHE_DIR = mkdtempSync(path.join(tmpdir(), "payslip-past-"));
+    const calls = [];
+    globalThis.fetch = pastNet(nNewer, calls);
+    try {
+      return { snap: await incoming.coveredSignatures(("Past" + tag).padEnd(43, "P"), T0, toTs, new Budget(500, 60_000)), calls };
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  };
+  const past = await listPast("a", newer);
+  const far = await listPast("b", incoming.REWIND_PAGES * incoming.REWIND_PAGE + 10);
+  test("a past period behind 2500 newer transactions is found; newer ones do not count towards the cap", () => {
+    assert.deepEqual(past.snap.sigs.map((x) => x.signature), ["in:0", "in:1", "in:2", "in:3", "in:4"]);
+    assert.equal(past.snap.truncated, false);
+    assert.equal(past.snap.listedFrom, T0);
+    assert.deepEqual(past.calls.slice(0, 3), [1000, 1000, 1000]); // skipped 1000 at a time
+  });
+  test("more than 50 000 newer transactions: honest text, nothing claimed", () => {
+    assert.equal(far.snap.sigs.length, 0);
+    assert.equal(far.snap.truncated, true);
+    assert.equal(far.snap.listedFrom, null);
+    assert.ok(far.snap.reasons.some((r) => /More than 50,000 newer transactions on one address: this period could not be reached/.test(r)), far.snap.reasons.join("; "));
+    assert.equal(far.calls.length, incoming.REWIND_PAGES);
+  });
+}
+
 console.log(`\n${passed} checks passed`);

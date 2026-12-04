@@ -24,6 +24,12 @@ npm install
 npm run dev                  # open http://localhost:3000
 ```
 
+Or the production build: `npm run build && npm start`, same address. Run on a laptop, every request counts as one local client; the API also answers plain curl:
+
+```bash
+curl "http://localhost:3000/api/invoice?currency=UAH"
+```
+
 Paste any Solana address that receives payments, pick a period and a currency, press "Build statement". If `DEMO_WALLET` is set, a "Try a demo wallet" link fills in our demo address.
 
 Offline checks of the income rule and the spam filter: `npm run check`.
