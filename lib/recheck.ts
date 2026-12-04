@@ -65,6 +65,14 @@ export async function recheck(c: Canon, signal?: AbortSignal, client = "local"):
       const ts = row.ts ?? Number(r.ts);
       const mine = incomingFromTx(tx, c.wallet).filter((t) => t.mint === r.mint);
       row.amount = mine.reduce((s, t) => s + t.amount, 0);
+      // Anyone can sign a statement for their own key, so the signature does not limit what is
+      // asked for. Prices and token info are fetched only for a payment the chain really shows:
+      // an incoming transfer of this mint to the statement's wallet. Otherwise the row simply
+      // fails (amount 0) and CoinGecko is not called.
+      if (!(row.amount > 0)) {
+        done++;
+        return;
+      }
       try {
         // 2. Token info and the statement's "no pool" rule.
         const info = await once<TokenInfo>("meta:" + r.mint, () => tokenMeta(r.mint, budget));
