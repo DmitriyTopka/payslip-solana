@@ -529,7 +529,7 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(st.checkCoverage(cut, null).ok, false);
   });
   const notChecked = (extra) => st.checkCoverage(cut, cutCov({ reasons: ["1 token account could not be read"], ...extra }));
-  test("a cut statement is 'not checked' when something after the cut point was not listed or not read; block time 0 proves nothing", () => {
+  test("a cut statement is 'not checked' when something after the cut point was not listed or not read; block time 0 says nothing", () => {
     const hole = notChecked({ listedFrom: null });
     assert.equal(hole.ok, false);
     assert.equal(hole.text, `not checked: the transactions after ${stamp} could not all be listed on chain (1 token account could not be read)`);

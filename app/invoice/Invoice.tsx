@@ -118,7 +118,7 @@ export default function Invoice() {
       </header>
 
       <div className="grid gap-8 md:grid-cols-[1fr_auto]">
-        <form onSubmit={(e) => e.preventDefault()} className="grid gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <form onSubmit={(e) => e.preventDefault()} className="grid content-start gap-4 self-start rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
           <label className="text-sm">
             <span className="mb-1 block text-slate-600">Paid to (Solana wallet address)</span>
             <input value={recipient} onChange={(e) => setRecipient(e.target.value)} placeholder="Your wallet address" className={`${input} font-mono`} />
