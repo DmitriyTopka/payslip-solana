@@ -176,6 +176,14 @@ export async function coveredSignatures(wallet: string, fromTs: number, toTs: nu
   return out;
 }
 
+// One transaction, fast RPC first, then the archival one. Used by the recheck of a signed statement.
+export async function readTransaction(signature: string, budget: Budget): Promise<ParsedTx | null> {
+  const params = [signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: "finalized" }];
+  let tx = await rpc<ParsedTx | null>("getTransaction", params, FOREVER, budget);
+  if (!tx && RPC_TX() !== RPC()) tx = await rpc<ParsedTx | null>("getTransaction", params, FOREVER, budget, RPC_TX());
+  return tx;
+}
+
 export type ScanProgress = { transactionsRead: number | null; transactionsTotal: number | null };
 
 type ReadResult = { out: IncomingTransfer[]; unreadable: number };
