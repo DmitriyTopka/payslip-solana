@@ -4,7 +4,8 @@ import { mkdir, readdir, readFile, stat, unlink, writeFile } from "node:fs/promi
 import path from "node:path";
 import { BudgetError, type Budget } from "./budget";
 
-const CACHE_DIR = process.env.PAYSLIP_CACHE_DIR || path.join(process.cwd(), ".cache");
+// The cache folder is run-time data: turbopackIgnore keeps it (and the whole project) out of the build trace.
+const CACHE_DIR = process.env.PAYSLIP_CACHE_DIR || path.join(/* turbopackIgnore: true */ process.cwd(), ".cache");
 const FAST = process.env.PAYSLIP_FAST_HTTP === "1"; // tests only: no pacing or backoff
 const MEM_MAX = 2000; // entries, LRU
 const DISK_MAX_FILES = 5000; // ~50 MB at ~10 KB per transaction
