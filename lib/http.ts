@@ -34,7 +34,7 @@ function hostGapMs(host: string): number {
   if (host === "api.geckoterminal.com") return 2100; // ~30/min
   if (host === "api.coingecko.com") return keyed ? 150 : 2500;
   if (host === "bank.gov.ua") return 200;
-  if (host === "api.mainnet-beta.solana.com") return 300; // public limit is 40 calls per 10 s per method
+  if (host === "api.mainnet-beta.solana.com") return 250; // public limit is 40 calls per 10 s per method
   return 120; // Solana RPC
 }
 const nextSlot = new Map<string, number>();
@@ -134,53 +134,103 @@ export async function snapshotSet(name: string, data: unknown) {
   await writeCache(keyOf("snapshot:" + name), data);
 }
 
+// Adaptive concurrency for the public mainnet-beta RPC: halve on 429/413, grow slowly on success.
+const ADAPTIVE: Record<string, { level: number; min: number; max: number }> = {
+  "api.mainnet-beta.solana.com": { level: 12, min: 2, max: 16 },
+};
+const active = new Map<string, number>();
+const waiters = new Map<string, (() => void)[]>();
+async function acquire(host: string) {
+  const a = ADAPTIVE[host];
+  if (!a) return;
+  while ((active.get(host) ?? 0) >= Math.floor(a.level)) await new Promise<void>((r) => waiters.set(host, [...(waiters.get(host) ?? []), r]));
+  active.set(host, (active.get(host) ?? 0) + 1);
+}
+function release(host: string, outcome: "ok" | "limited" | "other") {
+  const a = ADAPTIVE[host];
+  if (!a) return;
+  active.set(host, (active.get(host) ?? 1) - 1);
+  if (outcome === "limited") a.level = Math.max(a.min, a.level / 2);
+  if (outcome === "ok") a.level = Math.min(a.max, a.level + 0.25);
+  const w = waiters.get(host) ?? [];
+  waiters.set(host, []);
+  for (const r of w) r();
+}
+
+// Debug counters (no URLs): PAYSLIP_DEBUG_HTTP=1 prints a line per non-200 answer.
+const DEBUG = process.env.PAYSLIP_DEBUG_HTTP === "1";
+
+const inflight = new Map<string, Promise<unknown>>();
+
 // The cache key never includes headers, so API keys stay out of it.
+// Identical calls in flight at the same time share one request.
 export async function cachedJson<T = unknown>(url: string, opts: Opts): Promise<T> {
   const k = keyOf(url, opts.body);
   const hit = await readCache(k, opts.ttlMs);
   if (hit) return hit.data as T;
+  const running = inflight.get(k);
+  if (running) return running as Promise<T>;
+  const p = fetchJson<T>(url, k, opts);
+  inflight.set(k, p);
+  try {
+    return await p;
+  } finally {
+    inflight.delete(k);
+  }
+}
+
+async function fetchJson<T>(url: string, k: string, opts: Opts): Promise<T> {
   const host = new URL(url).host;
   const budget = opts.budget;
   for (let i = 0; i < 6; i++) {
-    budget?.spend(); // counts retries too
-    await pace(host);
-    budget?.check();
-    const left = budget ? budget.remainingMs() : CALL_TIMEOUT_MS;
-    const timeout = AbortSignal.timeout(Math.max(1, Math.min(left, CALL_TIMEOUT_MS)));
-    let r: Response;
+    budget?.spend(); // counts retries too; no new call after the deadline
+    await acquire(host);
+    let outcome: "ok" | "limited" | "other" = "other";
     try {
-      r = await fetch(url, {
-        method: opts.body ? "POST" : "GET",
-        headers: { accept: "application/json", ...(opts.body ? { "content-type": "application/json" } : {}), ...opts.headers },
-        body: opts.body,
-        cache: "no-store",
-        signal: budget?.signal ? AbortSignal.any([budget.signal, timeout]) : timeout,
-      });
-    } catch {
-      if (budget?.signal?.aborted) throw new BudgetError("aborted");
-      // Timeout or network error: retry only if there is time left.
-      if (!budget || budget.remainingMs() > 2000) {
-        await sleep(Math.min(1000 * (i + 1), budget ? budget.remainingMs() - 1000 : 1000));
+      await pace(host);
+      // A started call is allowed to finish (up to 10 s) even past the deadline: its answer is cached for the retry.
+      const timeout = AbortSignal.timeout(CALL_TIMEOUT_MS);
+      let r: Response;
+      try {
+        r = await fetch(url, {
+          method: opts.body ? "POST" : "GET",
+          headers: { accept: "application/json", ...(opts.body ? { "content-type": "application/json" } : {}), ...opts.headers },
+          body: opts.body,
+          cache: "no-store",
+          signal: budget?.signal ? AbortSignal.any([budget.signal, timeout]) : timeout,
+        });
+      } catch {
+        if (budget?.signal?.aborted) throw new BudgetError("aborted");
+        if (DEBUG) console.log(`http ${sourceLabel(url)} timeout`);
+        if (!budget || budget.remainingMs() > 2000) {
+          await sleep(1000 * (i + 1));
+          continue;
+        }
+        throw new HttpError(408, url);
+      }
+      if (r.status === 429 || r.status === 413 || r.status >= 500) {
+        outcome = r.status === 429 || r.status === 413 ? "limited" : "other";
+        if (DEBUG) console.log(`http ${sourceLabel(url)} ${r.status}`);
+        const ra = Number(r.headers.get("retry-after"));
+        const wait = Math.min(ra > 0 ? ra * 1000 : 2000 * (i + 1), 15000);
+        // Never sleep past the deadline: report the source as unavailable instead.
+        if (budget && wait >= budget.remainingMs() - 500) throw new HttpError(r.status === 413 ? 429 : r.status, url);
+        await sleep(wait);
         continue;
       }
-      throw new HttpError(408, url);
+      if (r.status === 404 && opts.cacheNull) {
+        outcome = "ok";
+        await writeCache(k, null);
+        return null as T;
+      }
+      if (!r.ok) throw new HttpError(r.status, url);
+      const data = await r.json();
+      outcome = "ok";
+      await writeCache(k, data);
+      return data as T;
+    } finally {
+      release(host, outcome);
     }
-    if (r.status === 429 || r.status >= 500) {
-      const ra = Number(r.headers.get("retry-after"));
-      const wait = Math.min(ra > 0 ? ra * 1000 : 2500 * (i + 1), 15000);
-      // Never sleep past the deadline: report the source as unavailable instead.
-      if (budget && wait >= budget.remainingMs() - 500) throw new HttpError(r.status, url);
-      await sleep(wait);
-      continue;
-    }
-    if (r.status === 404 && opts.cacheNull) {
-      await writeCache(k, null);
-      return null as T;
-    }
-    if (!r.ok) throw new HttpError(r.status, url);
-    const data = await r.json();
-    await writeCache(k, data);
-    return data as T;
   }
   throw new HttpError(429, url);
 }
