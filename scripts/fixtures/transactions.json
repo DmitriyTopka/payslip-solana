@@ -1,0 +1,328 @@
+{
+ "wallet": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+ "usdc": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+ "bonk": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+ "txs": {
+  "swap_usdc_to_bonk": {
+   "blockTime": 1763635320,
+   "transaction": {
+    "signatures": [
+     "sigSwap"
+    ],
+    "message": {
+     "accountKeys": [
+      {
+       "pubkey": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+       "signer": true,
+       "writable": true
+      },
+      {
+       "pubkey": "Pool1",
+       "signer": false,
+       "writable": true
+      }
+     ]
+    }
+   },
+   "meta": {
+    "err": null,
+    "preBalances": [
+     1000000000,
+     0
+    ],
+    "postBalances": [
+     999995000,
+     0
+    ],
+    "preTokenBalances": [
+     {
+      "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "uiTokenAmount": {
+       "amount": "10000000",
+       "decimals": 6,
+       "uiAmountString": "10.0"
+      }
+     },
+     {
+      "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "mint": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+      "uiTokenAmount": {
+       "amount": "0",
+       "decimals": 5,
+       "uiAmountString": "0.0"
+      }
+     }
+    ],
+    "postTokenBalances": [
+     {
+      "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "uiTokenAmount": {
+       "amount": "0",
+       "decimals": 6,
+       "uiAmountString": "0.0"
+      }
+     },
+     {
+      "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "mint": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+      "uiTokenAmount": {
+       "amount": "45000000000",
+       "decimals": 5,
+       "uiAmountString": "450000.0"
+      }
+     }
+    ]
+   }
+  },
+  "incoming_usdc": {
+   "blockTime": 1763635320,
+   "transaction": {
+    "signatures": [
+     "sigUsdc"
+    ],
+    "message": {
+     "accountKeys": [
+      {
+       "pubkey": "TestPayerBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+       "signer": true,
+       "writable": true
+      },
+      {
+       "pubkey": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+       "signer": false,
+       "writable": true
+      }
+     ]
+    }
+   },
+   "meta": {
+    "err": null,
+    "preBalances": [
+     5000000000,
+     1000000000
+    ],
+    "postBalances": [
+     4997955000,
+     1000000000
+    ],
+    "preTokenBalances": [],
+    "postTokenBalances": [
+     {
+      "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "uiTokenAmount": {
+       "amount": "25000000",
+       "decimals": 6,
+       "uiAmountString": "25.0"
+      }
+     },
+     {
+      "owner": "TestPayerBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "uiTokenAmount": {
+       "amount": "75000000",
+       "decimals": 6,
+       "uiAmountString": "75.0"
+      }
+     }
+    ]
+   }
+  },
+  "incoming_sol_dust": {
+   "blockTime": 1763635320,
+   "transaction": {
+    "signatures": [
+     "sigDust"
+    ],
+    "message": {
+     "accountKeys": [
+      {
+       "pubkey": "TestPayerBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+       "signer": true,
+       "writable": true
+      },
+      {
+       "pubkey": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+       "signer": false,
+       "writable": true
+      }
+     ]
+    }
+   },
+   "meta": {
+    "err": null,
+    "preBalances": [
+     5000000000,
+     1000000000
+    ],
+    "postBalances": [
+     4999985000,
+     1000010000
+    ],
+    "preTokenBalances": [],
+    "postTokenBalances": []
+   }
+  },
+  "outgoing_usdc": {
+   "blockTime": 1763635320,
+   "transaction": {
+    "signatures": [
+     "sigOut"
+    ],
+    "message": {
+     "accountKeys": [
+      {
+       "pubkey": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+       "signer": true,
+       "writable": true
+      },
+      {
+       "pubkey": "TestPayerBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+       "signer": false,
+       "writable": true
+      }
+     ]
+    }
+   },
+   "meta": {
+    "err": null,
+    "preBalances": [
+     1000000000,
+     0
+    ],
+    "postBalances": [
+     999995000,
+     0
+    ],
+    "preTokenBalances": [
+     {
+      "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "uiTokenAmount": {
+       "amount": "30000000",
+       "decimals": 6,
+       "uiAmountString": "30.0"
+      }
+     }
+    ],
+    "postTokenBalances": [
+     {
+      "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "uiTokenAmount": {
+       "amount": "5000000",
+       "decimals": 6,
+       "uiAmountString": "5.0"
+      }
+     },
+     {
+      "owner": "TestPayerBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "uiTokenAmount": {
+       "amount": "25000000",
+       "decimals": 6,
+       "uiAmountString": "25.0"
+      }
+     }
+    ]
+   }
+  },
+  "failed_incoming": {
+   "blockTime": 1763635320,
+   "transaction": {
+    "signatures": [
+     "sigFail"
+    ],
+    "message": {
+     "accountKeys": [
+      {
+       "pubkey": "TestPayerBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+       "signer": true,
+       "writable": true
+      },
+      {
+       "pubkey": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+       "signer": false,
+       "writable": true
+      }
+     ]
+    }
+   },
+   "meta": {
+    "err": {
+     "InstructionError": [
+      0,
+      "Custom"
+     ]
+    },
+    "preBalances": [
+     5000000000,
+     1000000000
+    ],
+    "postBalances": [
+     4999995000,
+     1000000000
+    ],
+    "preTokenBalances": [],
+    "postTokenBalances": [
+     {
+      "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      "uiTokenAmount": {
+       "amount": "25000000",
+       "decimals": 6,
+       "uiAmountString": "25.0"
+      }
+     }
+    ]
+   }
+  },
+  "self_paid_claim": {
+   "blockTime": 1763635320,
+   "transaction": {
+    "signatures": [
+     "sigClaim"
+    ],
+    "message": {
+     "accountKeys": [
+      {
+       "pubkey": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+       "signer": true,
+       "writable": true
+      },
+      {
+       "pubkey": "Distributor",
+       "signer": false,
+       "writable": true
+      }
+     ]
+    }
+   },
+   "meta": {
+    "err": null,
+    "preBalances": [
+     1000000000,
+     0
+    ],
+    "postBalances": [
+     997955000,
+     0
+    ],
+    "preTokenBalances": [],
+    "postTokenBalances": [
+     {
+      "owner": "TestWa11etAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "mint": "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+      "uiTokenAmount": {
+       "amount": "100000000",
+       "decimals": 5,
+       "uiAmountString": "1000.0"
+      }
+     }
+    ]
+   }
+  }
+ }
+}
