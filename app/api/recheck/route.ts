@@ -1,4 +1,5 @@
-import { admit, aborted, ADDRESS, bad, clientIp, DATE, safeLog } from "@/lib/guard";
+import { admit, aborted, ADDRESS, bad, clientIp, periodError, safeLog } from "@/lib/guard";
+import { duplicateRows } from "@/lib/statement";
 import { MAX_RECHECK_ROWS, recheck, type RecheckInput } from "@/lib/recheck";
 import { CURRENCIES, type Currency } from "@/lib/types";
 
@@ -20,7 +21,8 @@ export async function POST(req: Request) {
   const { address = "", from = "", to = "", rows } = body;
   const currency = String(body.currency ?? "").toUpperCase() as Currency;
   if (!ADDRESS.test(address)) return bad("That does not look like a Solana wallet address.");
-  if (!DATE.test(from) || !DATE.test(to) || from > to) return bad("Dates must look like 2026-11-30.");
+  const periodBad = periodError(from, to);
+  if (periodBad) return bad(periodBad);
   if (!CURRENCIES.includes(currency)) return bad(`Currency must be one of ${CURRENCIES.join(", ")}.`);
   if (!Array.isArray(rows) || !rows.length) return bad("No rows to recheck.");
   if (rows.length > MAX_RECHECK_ROWS) return bad(`At most ${MAX_RECHECK_ROWS} rows can be rechecked at once.`);
@@ -31,6 +33,8 @@ export async function POST(req: Request) {
       return bad("Each row needs a transaction signature, a token mint and a time inside the period.");
     }
   }
+  // A signed statement must not count one payment twice.
+  if (duplicateRows(rows.map((r) => ({ signature: String(r?.signature), mint: String(r?.mint) }))).length) return bad("A row repeats: the same transaction and token appear twice.");
   const ip = clientIp(req);
   if (!ip) return bad("Could not identify the client.");
   const release = admit(ip, `recheck:${address}:${from}:${to}:${currency}`, "Too many rechecks in a minute. Wait a little and try again.");

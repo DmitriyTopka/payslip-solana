@@ -4,7 +4,7 @@
 // to be rechecked against the chain, CoinGecko and the NBU.
 import { useEffect, useState } from "react";
 import {
-  compareRow, compareTotals, decodeLink, show, signMessage, statementHash, verifySignature, AMOUNT_DP,
+  checkRows, compareTotals, duplicateRows, decodeLink, show, signMessage, statementHash, verifySignature, AMOUNT_DP,
   type Canon, type FreshRow, type LinkPayload, type RowCheck, type TotalsCheck,
 } from "@/lib/statement";
 
@@ -12,21 +12,28 @@ type Result = { signed: boolean; checks: RowCheck[]; totals: TotalsCheck };
 
 async function evaluate(c: Canon, sig: string, fresh: FreshRow[]): Promise<Result> {
   const signed = verifySignature(signMessage(c, await statementHash(c)), sig, c.wallet);
-  const checks = c.rows.map((r, i) => compareRow(r, fresh[i]));
+  const checks = checkRows(c, fresh);
   return { signed, checks, totals: compareTotals(c, checks) };
 }
 
 async function fetchFresh(c: Canon, onProgress: (s: string) => void): Promise<FreshRow[]> {
+  // The server refuses repeated rows, so each pair is sent once; repeats are failed in checkRows.
+  const dup = new Set(duplicateRows(c.rows));
+  const unique = c.rows.filter((_, i) => !dup.has(i));
+  const byKey = (rows: FreshRow[]) => new Map(rows.map((f) => [`${f.signature}|${f.mint}`, f]));
   const body = JSON.stringify({
     address: c.wallet, from: c.from, to: c.to, currency: c.currency,
-    rows: c.rows.map((r) => ({ signature: r.signature, mint: r.mint, ts: Number(r.ts) })),
+    rows: unique.map((r) => ({ signature: r.signature, mint: r.mint, ts: Number(r.ts) })),
   });
   let lastKey = "";
   let lastMove = Date.now();
   for (;;) {
     const r = await fetch("/api/recheck", { method: "POST", headers: { "content-type": "application/json" }, body });
     const j = await r.json();
-    if (r.status === 200) return j.rows as FreshRow[];
+    if (r.status === 200) {
+      const m = byKey(j.rows as FreshRow[]);
+      return c.rows.map((row) => m.get(`${row.signature}|${row.mint}`)!);
+    }
     if (r.status !== 202 && r.status !== 429) throw new Error(j.error || "The recheck failed.");
     const p = r.status === 202 ? j.progress : null;
     const key = p ? JSON.stringify(p) : lastKey;
@@ -116,6 +123,9 @@ export default function Verify() {
               </p>
             ) : (
               !error && <p className="text-lg text-slate-600">{status}</p>
+            )}
+            {result && duplicateRows(c.rows).length > 0 && (
+              <p className="mt-1 text-sm font-medium text-red-700">This statement failed the check: a row repeats, so one payment would be counted twice.</p>
             )}
             {result && (
               <p className={`mt-1 text-sm ${result.signed ? "text-emerald-700" : "text-red-700"}`}>

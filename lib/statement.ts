@@ -196,6 +196,34 @@ export function compareRow(link: CanonRow, fresh: FreshRow | undefined): RowChec
   return { ok: reasons.length === 0, reasons, fiatValue, nbuValue };
 }
 
+// Indexes of rows whose (signature, mint) pair already appeared earlier in the list.
+export function duplicateRows(rows: { signature: string; mint: string }[]): number[] {
+  const seen = new Set<string>();
+  const out: number[] = [];
+  rows.forEach((r, i) => {
+    const k = `${r.signature}|${r.mint}`;
+    if (seen.has(k)) out.push(i);
+    seen.add(k);
+  });
+  return out;
+}
+
+// Every row of a statement against what was found again. A repeated row fails, so a signer cannot
+// count one payment twice; a transaction outside the signed period fails too.
+export function checkRows(c: Canon, fresh: (FreshRow | undefined)[]): RowCheck[] {
+  const dup = new Set(duplicateRows(c.rows));
+  const lo = Date.parse(c.from + "T00:00:00Z") / 1000;
+  const hi = Date.parse(c.to + "T23:59:59Z") / 1000;
+  return c.rows.map((r, i) => {
+    const k = compareRow(r, fresh[i]);
+    const ts = fresh[i]?.ts ?? Number(r.ts);
+    const extra: string[] = [];
+    if (dup.has(i)) extra.push("row repeats");
+    if (!(ts >= lo && ts <= hi)) extra.push("outside the signed period");
+    return extra.length ? { ...k, ok: false, reasons: [...extra, ...k.reasons] } : k;
+  });
+}
+
 export type TotalsCheck = { ok: boolean; reasons: string[] };
 
 // Totals rebuilt from the rows: the rows in the link must add up, and the rechecked rows must too.
