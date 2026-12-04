@@ -3,7 +3,11 @@
 // the server (recheck). No secrets here.
 import { ed25519 } from "@noble/curves/ed25519.js";
 import bs58 from "bs58";
+import { DUST_USD } from "./spam";
+import { STABLES } from "./stables";
 import { CURRENCIES, type Currency, type Payslip, type PayslipRow } from "./types";
+
+const STABLE_MINTS = new Set(Object.keys(STABLES));
 
 export const VERSION = "payslip-v1";
 export const MAX_LINK_BYTES = 16 * 1024; // compressed payload, before base64url
@@ -277,7 +281,7 @@ export type FreshRow = {
 // is checked up to its own end.
 export type FreshCoverage = { onChain: number; capped: boolean; incoming: { signature: string; mint: string }[] } | null;
 
-export type RecheckReply = { rows: FreshRow[]; coverage: FreshCoverage };
+export type RecheckReply = { rows: FreshRow[]; excluded: FreshRow[]; coverage: FreshCoverage };
 
 const TOL = 1e-4; // 0.01%
 const near = (a: number, b: number, absTol = 0) => Math.abs(a - b) <= Math.max(absTol, TOL * Math.max(Math.abs(a), Math.abs(b)));
@@ -325,8 +329,28 @@ export function compareRow(link: CanonRow, fresh: FreshRow | undefined): RowChec
     cmp("value", link.fiatValue, value(fresh.fiatRate), 0.01, fmtFiat);
     cmp("NBU value", link.nbuValue, value(fresh.nbuRate), 0.01, fmtFiat);
     cmp("realisable value", link.realisableValue, fresh.realisableFiat == null ? null : kopek(fresh.realisableFiat), 0.01, fmtFiat);
+  } else if (fresh.usdPrice != null && fresh.fiatRate != null && !fresh.excludedReason) {
+    // Marked "not priced", which lowers the total: a price found now means the row was left out.
+    reasons.push(`a price is available for this payment: $${fmtPrice(fresh.usdPrice)}`);
   }
   return { ok: reasons.length === 0, reasons };
+}
+
+// Excluded payments are rechecked as strictly as rows: each must still fail the statement's own
+// rules (dust at the fresh price, spam, no pool). Otherwise a real payment was hidden from the totals.
+export function checkExcluded(c: Canon, fresh: (FreshRow | undefined)[]): RowCheck[] {
+  return c.excluded.map((e, i) => {
+    const f = fresh[i];
+    if (!f || !f.found) return { ok: false, reasons: ["this excluded payment was not found on chain"] };
+    const amount = f.amount ?? 0;
+    if (!(amount > 0)) return { ok: true, reasons: [] }; // not a payment to this wallet, nothing hidden
+    if (f.excludedReason) return { ok: true, reasons: [] };
+    const sym = symbolOf({ mint: e.mint, symbol: f.symbol });
+    // A stablecoin needs no price: its amount alone says whether it is dust.
+    const regular = f.usdPrice != null ? amount * f.usdPrice >= DUST_USD : STABLE_MINTS.has(e.mint) ? amount >= DUST_USD : false;
+    if (regular) return { ok: false, reasons: [`this payment was excluded, but it is a regular payment of ${show(amount)} ${sym}`] };
+    return { ok: false, reasons: [`this excluded payment of ${show(amount)} ${sym} could not be rechecked: ${f.error ?? "no price"}`] };
+  });
 }
 
 // Indexes of rows whose (signature, mint) pair already appeared earlier in the list.
@@ -386,14 +410,16 @@ export function compareTotals(c: Canon): TotalsCheck {
   return { ok: reasons.length === 0, reasons };
 }
 
-export type CoverageCheck = { ok: boolean; text: string; missing: { signature: string; mint: string }[] };
+export type CoverageCheck = { ok: boolean; partial?: boolean; text: string; missing: { signature: string; mint: string }[] };
 
 // Coverage is tied to the rows: every incoming payment found on chain for the period must be a
 // row or one of the excluded payments, and the transaction count must be the same.
-export function checkCoverage(c: Canon, cov: FreshCoverage): CoverageCheck {
+export function checkCoverage(c: Canon, cov: FreshCoverage, signed = true): CoverageCheck {
   const count = Number(c.coverage?.count ?? 0);
-  if (c.incomplete.scan) return { ok: false, missing: [], text: `The statement is marked incomplete: it covers only the newest ${plural(count, "transaction")} of the period` };
-  if (!cov) return { ok: false, missing: [], text: "Could not list the transactions of the period on chain" };
+  if (!signed) return { ok: false, missing: [], text: "not checked: the signature does not match" };
+  // A statement that says it is cut is honest about it: shown as incomplete, not as a failure.
+  if (c.incomplete.scan) return { ok: true, partial: true, missing: [], text: `the statement says it covers only the newest ${plural(count, "transaction")} of the period` };
+  if (!cov) return { ok: false, missing: [], text: "could not list the transactions of the period on chain" };
   if (cov.capped) return { ok: false, missing: [], text: "The period has more transactions than one statement can cover" };
   const known = new Set([...c.rows, ...c.excluded].map((r) => `${r.signature}|${r.mint}`));
   const missing = cov.incoming.filter((r) => !known.has(`${r.signature}|${r.mint}`));
@@ -402,27 +428,67 @@ export function checkCoverage(c: Canon, cov: FreshCoverage): CoverageCheck {
     return { ok: false, missing, text: `${plural(missing.length, "incoming payment")} in this period ${missing.length === 1 ? "is" : "are"} not in the statement: ${list}${missing.length > 5 ? ", ..." : ""}` };
   }
   if (cov.onChain !== count) return { ok: false, missing, text: `on chain ${plural(cov.onChain, "transaction")} in the period, the statement says ${count}` };
-  return { ok: true, missing, text: `all ${plural(count, "transaction")} of the period are covered, ${plural(c.excluded.length, "payment")} left out as spam or dust` };
+  const all = count === 1 ? "the only transaction of the period is covered" : `all ${count} transactions of the period are covered`;
+  return { ok: true, missing, text: `${all}, ${plural(c.excluded.length, "payment")} left out as spam or dust` };
 }
 
-export type Verdict = { ok: boolean; headline: string; lines: { ok: boolean; text: string }[] };
+export type Tone = "green" | "yellow" | "red";
+export type Verdict = { ok: boolean; tone: Tone; headline: string; lines: { state: "ok" | "warn" | "fail"; text: string }[] };
 
-// The one line the accountant reads first: green only if everything holds, otherwise the first problem.
-export function verdict(c: Canon, signed: boolean, rows: RowCheck[], totals: TotalsCheck, coverage: CoverageCheck): Verdict {
+const rowsWord = (n: number) => (n === 1 ? "row" : "rows");
+
+// What the statement itself says is missing. Shown in yellow: checked and matching, but not whole.
+export function incompleteReasons(c: Canon): string[] {
+  const out: string[] = [];
+  const np = c.rows.filter((r) => r.status === "not_priced").length;
+  if (np) out.push(`${plural(np, "payment")} without a price`);
+  if (c.incomplete.scan) out.push(`it covers only the newest ${plural(Number(c.coverage?.count ?? 0), "transaction")} of the period`);
+  if (!np && !c.incomplete.scan && c.incomplete.nbu) out.push("some payments have no NBU rate");
+  if (!np && !c.incomplete.scan && c.incomplete.realisable) out.push("some payments have no realisable value");
+  return out;
+}
+
+// The one line the accountant reads first. Green only for a complete statement where everything
+// holds; yellow when everything holds but the statement says it is incomplete; red otherwise,
+// naming the first problem.
+export function verdict(c: Canon, signed: boolean, rows: RowCheck[], excluded: RowCheck[], totals: TotalsCheck, coverage: CoverageCheck): Verdict {
   const n = rows.length;
   const bad = rows.filter((k) => !k.ok).length;
-  const lines = [
-    { ok: signed, text: signed ? `Signed by ${c.wallet}` : "Signature does not match" },
-    { ok: bad === 0, text: bad === 0 ? `Rows recomputed from Solana and CoinGecko: ${n} of ${n} match` : `Rows recomputed from Solana and CoinGecko: ${bad} of ${n} ${bad === 1 ? "does" : "do"} not match` },
-    { ok: totals.ok, text: totals.ok ? "Totals add up from the rows" : `Totals do not add up: ${totals.reasons.join("; ")}` },
-    { ok: coverage.ok, text: `Coverage: ${coverage.text}` },
+  const ex = excluded.length;
+  const exBad = excluded.filter((k) => !k.ok).length;
+  const gaps = incompleteReasons(c);
+  const lines: Verdict["lines"] = [
+    { state: signed ? "ok" : "fail", text: signed ? `Signed by ${c.wallet}` : "Signature does not match" },
+    {
+      state: bad ? "fail" : "ok",
+      text: bad
+        ? `Rows recomputed from Solana and CoinGecko: ${bad} of ${n} ${rowsWord(n)} ${bad === 1 ? "does" : "do"} not match`
+        : `Rows recomputed from Solana and CoinGecko: ${n === 1 ? "the only row matches" : `all ${n} rows match`}`,
+    },
+    {
+      state: exBad ? "fail" : "ok",
+      text: !ex
+        ? "Excluded payments: none"
+        : exBad
+          ? `Excluded payments: ${exBad} of ${ex} should not have been excluded`
+          : `Excluded payments rechecked: ${ex === 1 ? "the only one is" : `all ${ex} are`} really spam or dust`,
+    },
+    { state: totals.ok ? "ok" : "fail", text: totals.ok ? "Totals add up from the rows" : `Totals do not add up: ${totals.reasons.join("; ")}` },
+    { state: !coverage.ok ? "fail" : coverage.partial ? "warn" : "ok", text: `Coverage: ${coverage.text}` },
   ];
-  let headline = `${n} of ${n} ${n === 1 ? "row" : "rows"} recomputed and match`;
+  let headline = `${n} of ${n} ${rowsWord(n)} recomputed and ${n === 1 ? "matches" : "match"}`;
+  let tone: Tone = "green";
   if (!signed) headline = "Signature does not match";
-  else if (bad) headline = `${bad} of ${n} ${bad === 1 ? "row does" : "rows do"} not match`;
+  else if (bad) headline = `${bad} of ${n} ${rowsWord(n)} ${bad === 1 ? "does" : "do"} not match`;
+  else if (exBad) headline = exBad === 1 ? "1 excluded payment is a regular payment left out of the totals" : `${exBad} excluded payments are regular payments left out of the totals`;
   else if (!totals.ok) headline = "Totals do not add up from the rows";
-  else if (!coverage.ok) headline = c.incomplete.scan ? "The statement is marked incomplete" : "The statement does not cover every transaction";
-  return { ok: lines.every((l) => l.ok), headline, lines };
+  else if (!coverage.ok) headline = "The statement does not cover every transaction";
+  else if (gaps.length) {
+    tone = "yellow";
+    headline = `Matches, but the statement is incomplete: ${gaps.join("; ")}`;
+  }
+  if (lines.some((l) => l.state === "fail")) tone = "red";
+  return { ok: tone === "green", tone, headline, lines };
 }
 
 // For the demo button: one amount changed in memory, its fiat values recomputed from the row's own
