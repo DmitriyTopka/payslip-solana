@@ -353,16 +353,20 @@ test("request budget: child calls count against the parent, abort stops work", (
   const fresh = await recheckOn(signedNet, c);
   const checks = st.checkRows(c, fresh.rows);
   const cov = st.checkCoverage(c, fresh.coverage);
-  const v = st.verdict(c, true, checks, st.compareTotals(c), cov);
+  const exNone = st.checkExcluded(c, fresh.excluded);
+  const v = st.verdict(c, true, checks, exNone, st.compareTotals(c), cov);
   test("recheck matches on the mocked network; the verdict is green only with signature, rows, totals and coverage", () => {
     assert.equal(fresh.status, "ready");
     assert.ok(checks.every((k) => k.ok), JSON.stringify(checks));
     assert.deepEqual(fresh.coverage.incoming, [{ signature: realSig, mint: fx.usdc }]);
     assert.equal(cov.ok, true, cov.text);
     assert.equal(v.ok, true);
-    assert.equal(v.headline, "1 of 1 row recomputed and match");
-    assert.deepEqual(v.lines.map((l) => l.ok), [true, true, true, true]);
-    assert.equal(st.verdict(c, false, checks, st.compareTotals(c), cov).headline, "Signature does not match");
+    assert.equal(v.tone, "green");
+    assert.equal(v.headline, "1 of 1 row recomputed and matches");
+    assert.deepEqual(v.lines.map((l) => l.state), ["ok", "ok", "ok", "ok", "ok"]);
+    const forged = st.verdict(c, false, checks, exNone, st.compareTotals(c), st.checkCoverage(c, null, false));
+    assert.equal(forged.headline, "Signature does not match");
+    assert.equal(forged.lines[4].text, "Coverage: not checked: the signature does not match");
   });
   const offByKopek = JSON.parse(JSON.stringify(c));
   offByKopek.totals.market = (Number(c.totals.market) + 0.01).toFixed(2);
@@ -372,13 +376,13 @@ test("request budget: child calls count against the parent, abort stops work", (
   test("totals must equal the sum of the rows to the kopek, and incomplete flags are rebuilt from the rows", () => {
     assert.equal(st.compareTotals(c).ok, true);
     assert.equal(st.compareTotals(offByKopek).ok, false);
-    assert.equal(st.verdict(offByKopek, true, checks, st.compareTotals(offByKopek), cov).headline, "Totals do not add up from the rows");
+    assert.equal(st.verdict(offByKopek, true, checks, exNone, st.compareTotals(offByKopek), cov).headline, "Totals do not add up from the rows");
     assert.match(st.compareTotals(nbuFlag).reasons.join(";"), /nbu total is marked complete/);
   });
   const edited = st.editAmount(c, 0, 100);
   const eChecks = st.checkRows(edited, fresh.rows);
   const eSigned = await st.verifyStatement(edited, sig);
-  const eV = st.verdict(edited, eSigned, eChecks, st.compareTotals(edited), st.checkCoverage(edited, fresh.coverage));
+  const eV = st.verdict(edited, eSigned, eChecks, exNone, st.compareTotals(edited), st.checkCoverage(edited, fresh.coverage, eSigned));
   test("'Try editing': the row, the totals and the signature all fail; the row value is recomputed", () => {
     assert.equal(edited.rows[0].amount, "140.000000000");
     assert.equal(edited.rows[0].fiatValue, (140 * Number(c.rows[0].usdPrice) * Number(c.rows[0].fiatRate)).toFixed(2));
@@ -388,7 +392,57 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(eSigned, false);
     assert.equal(eV.ok, false);
     assert.equal(eV.headline, "Signature does not match");
-    assert.deepEqual(eV.lines.slice(0, 3).map((l) => l.ok), [false, false, false]);
+    assert.deepEqual(eV.lines.map((l) => l.state), ["fail", "fail", "ok", "fail", "fail"]);
+    assert.equal(eV.tone, "red");
+  });
+
+  // A real payment moved to "excluded", or marked "not priced": both must turn the verdict red.
+  const hidden = JSON.parse(JSON.stringify(c));
+  hidden.excluded = [{ signature: c.rows[0].signature, mint: c.rows[0].mint }];
+  hidden.rows = [];
+  hidden.totals = { market: "0.00", nbu: "0.00", realisable: "0.00" };
+  const hiddenFresh = await recheckOn(signedNet, hidden);
+  const hiddenEx = st.checkExcluded(hidden, hiddenFresh.excluded);
+  const hiddenV = st.verdict(hidden, true, st.checkRows(hidden, hiddenFresh.rows), hiddenEx, st.compareTotals(hidden), st.checkCoverage(hidden, hiddenFresh.coverage));
+  test("a regular payment moved to 'excluded' fails: 'this payment was excluded, but it is a regular payment of 40 USDC'", () => {
+    assert.equal(hiddenEx[0].ok, false);
+    assert.equal(hiddenEx[0].reasons[0], "this payment was excluded, but it is a regular payment of 40 USDC");
+    assert.equal(hiddenV.tone, "red");
+    assert.equal(hiddenV.headline, "1 excluded payment is a regular payment left out of the totals");
+  });
+  const unpriced = JSON.parse(JSON.stringify(c));
+  Object.assign(unpriced.rows[0], { status: "not_priced", usdPrice: null, priceRoute: null, pointTs: null, fiatRate: null, nbuRate: null, fiatValue: null, nbuValue: null, realisableValue: null });
+  unpriced.totals = { market: "0.00", nbu: "0.00", realisable: "0.00" };
+  unpriced.incomplete = { market: true, nbu: true, realisable: true, scan: false };
+  const unpricedFresh = await recheckOn(signedNet, unpriced);
+  const unpricedChecks = st.checkRows(unpriced, unpricedFresh.rows);
+  const unpricedV = st.verdict(unpriced, true, unpricedChecks, [], st.compareTotals(unpriced), st.checkCoverage(unpriced, unpricedFresh.coverage));
+  test("a payment marked 'not priced' that has a price fails, and the verdict is red", () => {
+    assert.equal(unpricedChecks[0].ok, false);
+    assert.match(unpricedChecks[0].reasons.join("; "), /^a price is available for this payment: \$0\.9998/);
+    assert.equal(unpricedV.tone, "red");
+    assert.equal(unpricedV.headline, "1 of 1 row does not match");
+  });
+  // Honest gaps: everything checks out, but the statement says it is incomplete.
+  const cut = JSON.parse(JSON.stringify(c));
+  cut.incomplete = { market: true, nbu: true, realisable: true, scan: true };
+  const cutV = st.verdict(cut, true, checks, [], st.compareTotals(cut), st.checkCoverage(cut, null));
+  const honestNp = JSON.parse(JSON.stringify(unpriced));
+  const npV = st.verdict(honestNp, true, [{ ok: true, reasons: [] }], [], st.compareTotals(honestNp), st.checkCoverage(honestNp, { onChain: 1, capped: false, incoming: [pair0()] }));
+  function pair0() {
+    return { signature: c.rows[0].signature, mint: c.rows[0].mint };
+  }
+  const ten = Array.from({ length: 10 }, (_, i) => ({ ok: i !== 3, reasons: [] }));
+  const tenC = JSON.parse(JSON.stringify(c));
+  tenC.rows = Array.from({ length: 10 }, () => c.rows[0]);
+  test("an incomplete statement that matches is yellow, never green; plurals read right", () => {
+    assert.equal(cutV.tone, "yellow");
+    assert.equal(cutV.headline, "Matches, but the statement is incomplete: it covers only the newest 1 transaction of the period");
+    assert.equal(cutV.lines[4].state, "warn");
+    assert.equal(npV.tone, "yellow");
+    assert.equal(npV.headline, "Matches, but the statement is incomplete: 1 payment without a price");
+    assert.equal(st.verdict(tenC, true, ten, [], { ok: true, reasons: [] }, { ok: true, text: "x", missing: [] }).headline, "1 of 10 rows does not match");
+    assert.equal(st.verdict(tenC, true, ten.map(() => ({ ok: false, reasons: [] })), [], { ok: true, reasons: [] }, { ok: true, text: "x", missing: [] }).headline, "10 of 10 rows do not match");
   });
 
   // Statement-level honesty: exclusion rules, coverage tied to rows.
