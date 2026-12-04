@@ -25,13 +25,16 @@ function allow(ip: string) {
   return true;
 }
 // Platform-set headers only; the left X-Forwarded-For entry is client-controlled.
-function clientIp(req: Request) {
-  return req.headers.get("x-vercel-forwarded-for")?.split(",")[0].trim() || req.headers.get("x-real-ip")?.trim() || "shared";
+function clientIp(req: Request): string | null {
+  const ip = req.headers.get("x-vercel-forwarded-for")?.split(",")[0].trim() || req.headers.get("x-real-ip")?.trim();
+  if (ip) return ip;
+  return process.env.NODE_ENV !== "production" ? "local" : null;
 }
 
 // Global cap on statements built at the same time.
 const MAX_CONCURRENT = 3;
 let running = 0;
+const runningByIp = new Set<string>(); // at most 1 statement per client at a time
 
 function bad(message: string, status = 400) {
   return Response.json({ error: message }, { status });
@@ -58,10 +61,14 @@ export async function GET(req: Request) {
   if (to > today) return bad("The end date is in the future.");
   if ((Date.parse(to) - Date.parse(from)) / 86400_000 > 366) return bad("Pick a period of one year or less.");
   if (!CURRENCIES.includes(currency)) return bad(`Currency must be one of ${CURRENCIES.join(", ")}.`);
-  if (!allow(clientIp(req))) return bad("Too many statements in a minute. Wait a little and try again.", 429);
+  const ip = clientIp(req);
+  if (!ip) return bad("Could not identify the client.");
+  if (!allow(ip)) return bad("Too many statements in a minute. Wait a little and try again.", 429);
+  if (runningByIp.has(ip)) return bad("Your previous statement is still being built. Wait for it to finish.", 429);
 
   if (running >= MAX_CONCURRENT) return bad("The service is busy building other statements. Try again in a minute.", 429);
   running++;
+  runningByIp.add(ip);
   try {
     return Response.json(await buildPayslip(address, from, to, currency, req.signal));
   } catch (e) {
@@ -70,5 +77,6 @@ export async function GET(req: Request) {
     return bad("Could not build the statement right now. Try again in a minute.", 502);
   } finally {
     running--;
+    runningByIp.delete(ip);
   }
 }

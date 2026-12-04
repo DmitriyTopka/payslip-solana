@@ -9,7 +9,7 @@ import type { Currency, FxRate, Payslip, PayslipRow, TokenMeta } from "./types";
 
 export const MAX_PRICED_ROWS = 60;
 export const MAX_CALLS = 450; // all external calls in one request (RPC + CoinGecko + NBU), retries included
-export const REQUEST_DEADLINE_MS = 120_000;
+export const REQUEST_DEADLINE_MS = 25_000; // whole request; a rerun continues from cache
 
 // Per-request memo. Budget errors are not cached and propagate.
 function memo<T>(fn: (k: string) => Promise<T>, fallback: (k: string) => T) {
