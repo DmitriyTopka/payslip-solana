@@ -57,7 +57,7 @@ function classify(e: unknown): "retry" | "unavailable" {
 function emptyRow(t: IncomingTransfer): PayslipRow {
   return {
     signature: t.signature, time: t.time, mint: t.mint, symbol: t.mint.slice(0, 4) + "...", amount: t.amount,
-    sender: t.sender, senderLabel: t.invoice ? `Paid · invoice ${t.invoice}` : t.invoiceRefs ? ambiguousText(t.invoiceRefs) : "", invoice: t.invoice ? String(t.invoice) : null,
+    sender: t.sender, senderLabel: t.invoice ? `For invoice ${t.invoice}` : t.invoiceRefs ? ambiguousText(t.invoiceRefs) : "", invoice: t.invoice ? String(t.invoice) : null,
     price: { status: "not_priced" }, valueUsd: null, valueFiatMarket: null, valueFiatNbu: null,
     realisableFiat: null, realisableNote: null, note: null, listed: true, fxMarket: null, fxNbu: null, status: "not_priced", reason: null,
   };

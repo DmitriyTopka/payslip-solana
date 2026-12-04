@@ -184,7 +184,7 @@ export default function Verify() {
                       </td>
                       <td className="py-2 pr-4" title={r.mint}>
                         {symbolOf(r)}
-                        {r.invoice && <div className="text-xs text-slate-500" title={INVOICE_HELP}>Paid · invoice {r.invoice}</div>}
+                        {r.invoice && <div className="text-xs text-slate-500" title={INVOICE_HELP}>For invoice {r.invoice}</div>}
                       </td>
                       <td className="py-2 pr-4 text-right">{show(r.amount)}</td>
                       <td className="py-2 pr-4 text-right">{r.usdPrice ? `$${fmtPrice(r.usdPrice)}` : "-"}</td>

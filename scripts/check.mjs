@@ -631,14 +631,15 @@ test("request budget: child calls count against the parent, abort stops work", (
   invVariantTx.transaction.message.accountKeys.push({ pubkey: inv.invoiceRef(invVariant.wallet, 7), signer: false, writable: false });
   const invSp = await run(mock(invVariantTx, "ok"), invVariant.wallet);
   const plainSp = await run(mock(variant("NoInv").tx, "ok"), variant("NoInv").wallet);
-  test("the statement finds the invoice in the transaction by itself: 'Paid · invoice 7', and the link row carries it", () => {
+  test("the statement finds the invoice in the transaction by itself: 'For invoice 7' (never 'Paid', the amount asked is not on chain), and the link row carries it", () => {
     assert.deepEqual(inv.invoicesIn(invTx, recipientA), [7]);
     assert.equal(inv.invoiceOf(invTx, recipientA, fx.usdc), 7);
     assert.equal(inv.invoiceOf(invTx, recipientA, "So11111111111111111111111111111111111111112"), null); // invoices are in USDC
     assert.deepEqual(inv.invoicesIn(invTx, W), []); // another wallet's references do not match
     assert.equal(invSp.status, "ready");
     assert.equal(invSp.rows[0].invoice, "7");
-    assert.equal(invSp.rows[0].senderLabel, "Paid · invoice 7");
+    assert.equal(invSp.rows[0].senderLabel, "For invoice 7");
+    assert.doesNotMatch(invSp.rows[0].senderLabel, /paid/i);
     assert.equal(st.canonical(invSp).rows[0].invoice, "7");
     assert.equal(plainSp.rows[0].invoice, null);
     assert.equal(plainSp.rows[0].senderLabel, ""); // no invented sender label
