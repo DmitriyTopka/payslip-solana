@@ -4,7 +4,7 @@
 // every row again from Solana and CoinGecko.
 import { useEffect, useMemo, useState } from "react";
 import {
-  checkCoverage, checkRows, compareTotals, DAMAGED, DamagedLink, decodeLink, editAmount, fmtFiat, fmtPrice, show, symbolOf,
+  checkCoverage, checkExcluded, checkRows, compareTotals, DAMAGED, DamagedLink, decodeLink, editAmount, fmtFiat, fmtPrice, show, symbolOf,
   verdict, verifyStatement, type Canon, type LinkPayload, type RecheckReply, type Verdict,
 } from "@/lib/statement";
 
@@ -15,7 +15,7 @@ async function fetchFresh(p: LinkPayload, onProgress: (s: string) => void): Prom
   for (;;) {
     const r = await fetch("/api/recheck", { method: "POST", headers: { "content-type": "application/json" }, body });
     const j = await r.json();
-    if (r.status === 200) return { rows: j.rows, coverage: j.coverage };
+    if (r.status === 200) return { rows: j.rows, excluded: j.excluded ?? [], coverage: j.coverage };
     if (r.status !== 202 && r.status !== 429) throw new Error(j.error || "The recheck failed.");
     const prog = r.status === 202 ? j.progress : null;
     const key = prog ? JSON.stringify(prog) : lastKey;
@@ -28,6 +28,13 @@ async function fetchFresh(p: LinkPayload, onProgress: (s: string) => void): Prom
   }
 }
 
+const TONE = { green: "text-emerald-700", yellow: "text-amber-600", red: "text-red-700" } as const;
+const STATE = {
+  ok: { cls: "text-emerald-700", mark: "✓" },
+  warn: { cls: "text-amber-600", mark: "!" },
+  fail: { cls: "text-red-700", mark: "✗" },
+} as const;
+
 const when = (ts: string) => new Date(Number(ts) * 1000).toISOString().slice(0, 16).replace("T", " ");
 
 export default function Verify() {
@@ -36,6 +43,7 @@ export default function Verify() {
   const [fresh, setFresh] = useState<RecheckReply | null>(null);
   const [result, setResult] = useState<Verdict | null>(null);
   const [rowChecks, setRowChecks] = useState<{ ok: boolean; reasons: string[] }[] | null>(null);
+  const [exChecks, setExChecks] = useState<{ ok: boolean; reasons: string[] }[]>([]);
   const [status, setStatus] = useState("Reading the link...");
   const [error, setError] = useState<string | null>(null);
 
@@ -57,7 +65,7 @@ export default function Verify() {
         setPayload(p);
         if (!(await verifyStatement(p.c, p.sig))) {
           // The server rechecks only signed statements; show what can be said without it.
-          setFresh({ rows: [], coverage: null });
+          setFresh({ rows: [], excluded: [], coverage: null });
           return;
         }
         setStatus(`Rechecking ${p.c.rows.length} rows against Solana and CoinGecko...`);
@@ -78,10 +86,13 @@ export default function Verify() {
     let live = true;
     (async () => {
       const signed = await verifyStatement(shown, payload.sig);
-      const checks = fresh.rows.length ? checkRows(shown, fresh.rows) : shown.rows.map(() => ({ ok: false, reasons: ["not rechecked: the signature does not match"] }));
-      const v = verdict(shown, signed, checks, compareTotals(shown), checkCoverage(shown, fresh.coverage));
+      const rechecked = fresh.rows.length === payload.c.rows.length && fresh.excluded.length === payload.c.excluded.length && (fresh.rows.length > 0 || fresh.excluded.length > 0 || fresh.coverage != null);
+      const checks = rechecked ? checkRows(shown, fresh.rows) : shown.rows.map(() => ({ ok: false, reasons: ["not rechecked: the signature does not match"] }));
+      const ex = rechecked ? checkExcluded(shown, fresh.excluded) : [];
+      const v = verdict(shown, signed, checks, ex, compareTotals(shown), checkCoverage(shown, fresh.coverage, signed));
       if (!live) return;
       setRowChecks(checks);
+      setExChecks(ex);
       setResult(v);
     })();
     return () => {
@@ -115,11 +126,11 @@ export default function Verify() {
           <section className="mb-5">
             {result ? (
               <>
-                <p className={`text-2xl font-semibold ${result.ok ? "text-emerald-700" : "text-red-700"}`}>{result.headline}</p>
+                <p className={`text-2xl font-semibold ${TONE[result.tone]}`}>{result.headline}</p>
                 <ul className="mt-2 space-y-1 text-sm">
                   {result.lines.map((l) => (
-                    <li key={l.text} className={l.ok ? "text-emerald-700" : "text-red-700"}>
-                      <span aria-hidden className="mr-2 font-semibold">{l.ok ? "✓" : "✗"}</span>
+                    <li key={l.text} className={STATE[l.state].cls}>
+                      <span aria-hidden className="mr-2 font-semibold">{STATE[l.state].mark}</span>
                       {l.text}
                     </li>
                   ))}
@@ -180,6 +191,21 @@ export default function Verify() {
               </tbody>
             </table>
           </div>
+
+          {exChecks.some((k) => !k.ok) && (
+            <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+              <div className="mb-1 font-medium">Excluded payments that do not look like spam or dust</div>
+              <ul className="space-y-1 text-xs">
+                {c.excluded.map((e, i) =>
+                  exChecks[i] && !exChecks[i].ok ? (
+                    <li key={e.signature + e.mint}>
+                      <a className="underline underline-offset-2" href={`https://solscan.io/tx/${e.signature}`} target="_blank" rel="noreferrer">{e.signature.slice(0, 8)}...</a>: {exChecks[i].reasons.join("; ")}
+                    </li>
+                  ) : null,
+                )}
+              </ul>
+            </div>
+          )}
         </>
       )}
 
