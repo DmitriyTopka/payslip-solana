@@ -1,5 +1,6 @@
 import { BudgetError } from "@/lib/budget";
 import { HttpError } from "@/lib/http";
+import { jobClients } from "@/lib/jobs";
 import { buildPayslip } from "@/lib/payslip";
 import { CURRENCIES, type Currency } from "@/lib/types";
 
@@ -32,8 +33,9 @@ function clientIp(req: Request): string | null {
 }
 
 // Global cap on statements built at the same time.
+// At most 3 clients at once, counting both requests in progress and background
+// transaction readers (lib/jobs) that outlive a request.
 const MAX_CONCURRENT = 3;
-let running = 0;
 const runningByIp = new Set<string>(); // at most 1 statement per client at a time
 
 function bad(message: string, status = 400) {
@@ -67,11 +69,11 @@ export async function GET(req: Request) {
   if (!allow(ip)) return bad("Too many statements in a minute. Wait a little and try again.", 429);
   if (runningByIp.has(ip)) return bad("Your previous statement is still being built. Wait for it to finish.", 429);
 
-  if (running >= MAX_CONCURRENT) return bad("The service is busy building other statements. Try again in a minute.", 429);
-  running++;
+  const busy = new Set([...runningByIp, ...jobClients()]);
+  if (!busy.has(ip) && busy.size >= MAX_CONCURRENT) return bad("The service is busy building other statements. Try again in a minute.", 429);
   runningByIp.add(ip);
   try {
-    const result = await buildPayslip(address, from, to, currency, req.signal);
+    const result = await buildPayslip(address, from, to, currency, req.signal, ip);
     // 202: not every covered transaction is priced yet; the same request continues from cache.
     return Response.json(result, { status: result.status === "computing" ? 202 : 200 });
   } catch (e) {
@@ -79,7 +81,6 @@ export async function GET(req: Request) {
     if (e instanceof BudgetError && e.kind === "aborted") return bad("Request cancelled.", 499);
     return bad("Could not build the statement right now. Try again in a minute.", 502);
   } finally {
-    running--;
     runningByIp.delete(ip);
   }
 }

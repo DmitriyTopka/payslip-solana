@@ -60,7 +60,8 @@ function emptyRow(t: IncomingTransfer): PayslipRow {
   };
 }
 
-export async function buildPayslip(address: string, from: string, to: string, currency: Currency, signal?: AbortSignal): Promise<Payslip | Computing> {
+// `client` (the caller IP) owns the background transaction reader: one per client, see lib/jobs.
+export async function buildPayslip(address: string, from: string, to: string, currency: Currency, signal?: AbortSignal, client = "local"): Promise<Payslip | Computing> {
   const budget = new Budget(maxCalls(), REQUEST_DEADLINE_MS, signal);
   const fromTs = Date.parse(from + "T00:00:00Z") / 1000;
   const toTs = Date.parse(to + "T23:59:59Z") / 1000; // fixed per request, part of the cache key
@@ -75,7 +76,7 @@ export async function buildPayslip(address: string, from: string, to: string, cu
     // 1. Fixed coverage: the newest transactions of the period.
     let scan;
     try {
-      scan = await fetchIncoming(address, fromTs, toTs, budget, progress);
+      scan = await fetchIncoming(address, fromTs, toTs, budget, progress, client);
     } catch (e) {
       if (classify(e) === "retry") throw new NotReady();
       throw e; // the wallet itself could not be read

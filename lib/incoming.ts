@@ -5,6 +5,7 @@ import { orderTokenAccounts, parseTokenAccounts, type TokenAccountInfo } from ".
 import { Budget, BudgetError } from "./budget";
 import { cachedJson, FOREVER, snapshotGet, snapshotSet } from "./http";
 import { incomingFromTx, type ParsedTx } from "./incomeRule";
+import { JobsBusy, runWorkers, startOrJoin } from "./jobs";
 import type { IncomingTransfer } from "./types";
 
 export { incomingFromTx, SOL_MINT } from "./incomeRule";
@@ -142,32 +143,29 @@ async function coveredSignatures(wallet: string, fromTs: number, toTs: number, b
 export type ScanProgress = { transactionsRead: number | null; transactionsTotal: number | null };
 
 type ReadResult = { out: IncomingTransfer[]; unreadable: number };
-type Job = { done: Promise<ReadResult>; progress: { read: number; total: number } };
-// One background reader per frozen transaction list. It is not tied to an HTTP request:
-// a request waits for it up to its own deadline, and the next request picks up the same job.
-const jobs = new Map<string, Job>();
 export const TX_WORKERS = 16; // mainnet-beta concurrency is capped adaptively in lib/http
 const JOB_DEADLINE_MS = 10 * 60_000;
-const MAX_JOBS = 6; // background readers at once, across all clients
 
-function readTransactions(key: string, wallet: string, snap: Snapshot): Job {
-  const existing = jobs.get(key);
-  if (existing) return existing;
-  if (jobs.size >= MAX_JOBS) throw new BudgetError("calls"); // busy: the caller answers "retry"
-  const budget = new Budget(MAX_TX * 2 * 6, JOB_DEADLINE_MS); // primary + archival, with retries
-  const progress = { read: 0, total: snap.sigs.length };
-  const out: IncomingTransfer[] = [];
-  let unreadable = 0;
-  const queue = [...snap.sigs];
-  const worker = async () => {
-    for (let s = queue.shift(); s; s = queue.shift()) {
+// One background reader per client and frozen transaction list (lib/jobs). It outlives the HTTP
+// request: the request waits up to its own deadline, the next poll joins the same job.
+// Signatures with an error and duplicates were already dropped when the list was frozen.
+function readTransactions(client: string, key: string, wallet: string, snap: Snapshot) {
+  return startOrJoin<ReadResult>(client, key, async (signal, progress) => {
+    const budget = new Budget(MAX_TX * 2 * 6, JOB_DEADLINE_MS, signal); // primary + archival, with retries
+    progress.read = 0;
+    progress.total = snap.sigs.length;
+    const out: IncomingTransfer[] = [];
+    let unreadable = 0;
+    await runWorkers(snap.sigs, TX_WORKERS, signal, async (s, workerSignal) => {
+      // The shared worker signal stops every worker on the first fatal error.
+      const b = new Budget(12, JOB_DEADLINE_MS, workerSignal, budget);
       const fresh = s.blockTime > Date.now() / 1000 - 300; // may not be final yet
       try {
         const params = [s.signature, { encoding: "jsonParsed", maxSupportedTransactionVersion: 1, commitment: "finalized" }];
         const ttl = fresh ? 60_000 : FOREVER;
         // Fast RPC first; it keeps only recent transactions, older ones come from the archival RPC.
-        let tx = await rpc<ParsedTx | null>("getTransaction", params, ttl, budget);
-        if (!tx && RPC_TX() !== RPC()) tx = await rpc<ParsedTx | null>("getTransaction", params, ttl, budget, RPC_TX());
+        let tx = await rpc<ParsedTx | null>("getTransaction", params, ttl, b);
+        if (!tx && RPC_TX() !== RPC()) tx = await rpc<ParsedTx | null>("getTransaction", params, ttl, b, RPC_TX());
         if (tx) out.push(...incomingFromTx(tx, wallet));
         else unreadable++;
       } catch (e) {
@@ -175,26 +173,27 @@ function readTransactions(key: string, wallet: string, snap: Snapshot): Job {
         unreadable++;
       }
       progress.read++;
-    }
-  };
-  const done = Promise.all(Array.from({ length: TX_WORKERS }, worker)).then(() => ({ out, unreadable }));
-  const job = { done, progress };
-  jobs.set(key, job);
-  // Finished or failed: drop the job; the cache keeps every transaction already read.
-  done.then(() => jobs.delete(key), () => jobs.delete(key));
-  return job;
+    });
+    return { out, unreadable };
+  });
 }
 
 // Throws BudgetError or a transient HttpError when the scan cannot finish now: the caller answers "retry".
 // `progress` is filled as the scan goes, so a "retry" answer can say how far it got.
-export async function fetchIncoming(wallet: string, fromTs: number, toTs: number, budget: Budget, progress?: ScanProgress) {
+export async function fetchIncoming(wallet: string, fromTs: number, toTs: number, budget: Budget, progress?: ScanProgress, client = "local") {
   const snap = await coveredSignatures(wallet, fromTs, toTs, budget);
   const key = `${wallet}:${fromTs}:${toTs}:${snap.takenAt}`;
-  const job = readTransactions(key, wallet, snap);
+  let job;
+  try {
+    job = readTransactions(client, key, wallet, snap); // joining refreshes the job's "last polled" time
+  } catch (e) {
+    if (e instanceof JobsBusy) throw new BudgetError("calls"); // busy: the caller answers "retry"
+    throw e;
+  }
   const tick = () => {
     if (progress) {
-      progress.transactionsRead = job.progress.read;
-      progress.transactionsTotal = job.progress.total;
+      progress.transactionsRead = job.progress.read ?? 0;
+      progress.transactionsTotal = job.progress.total ?? snap.sigs.length;
     }
   };
   tick();
@@ -203,9 +202,13 @@ export async function fetchIncoming(wallet: string, fromTs: number, toTs: number
   let stop: ReturnType<typeof setTimeout> | undefined;
   try {
     res = await Promise.race([
-      job.done,
+      // A job cancelled by a newer request of the same client: this request just answers "retry".
+      job.done.catch((e) => {
+        throw job.ctrl.signal.aborted ? new BudgetError("deadline") : e;
+      }),
       new Promise<never>((_, reject) => {
         stop = setTimeout(() => reject(new BudgetError("deadline")), Math.max(0, budget.remainingMs()));
+        budget.signal?.addEventListener("abort", () => reject(new BudgetError("aborted")), { once: true });
       }),
     ]);
   } finally {
