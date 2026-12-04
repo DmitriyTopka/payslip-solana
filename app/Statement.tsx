@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import SignPanel from "./SignPanel";
 import type { Computing, Currency, Payslip, PayslipRow, PriceSource } from "@/lib/types";
 
 const CURRENCIES: Currency[] = ["UAH", "EUR", "NGN", "INR", "PHP"];
@@ -253,6 +254,8 @@ export default function Statement({ demoWallet }: { demoWallet?: string | null }
             )}
             <Total label="Realisable" help="realisable" value={money(data.totals.realisable, cur)} hint={data.totals.realisableIncomplete ? "Incomplete: some payments have no price or no trading history" : "What you could get by selling, given how much the pool traded"} />
           </div>
+
+          <SignPanel payslip={data} />
 
           {main.length === 0 ? (
             <p className="rounded-lg border border-dashed border-slate-300 p-6 text-center text-sm text-slate-500">No incoming payments in this period.</p>
