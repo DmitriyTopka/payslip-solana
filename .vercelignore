@@ -1,0 +1,7 @@
+.env*
+!.env.example
+.cache
+voice_tmp
+node_modules
+.next
+*.tsbuildinfo
