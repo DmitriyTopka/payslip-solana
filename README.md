@@ -1,8 +1,16 @@
 # Payslip
 
-Paid in crypto? Get a statement of the payments you received on Solana, in your own currency, with a source for every rate. Not tax advice.
+**Live: https://payslip-solana.vercel.app**
+
+Paid in crypto? Get a statement of the payments you received on Solana, in your own currency, with a source for every rate. Sign it with the same wallet and send your accountant a link that rechecks every row. Not tax advice.
 
 Payslip is for freelancers and contributors who get paid in USDC, SOL and smaller tokens but report income in hryvnia, euro, naira, rupee or peso. Their accountant usually has no wallet. Payslip gives both of them one readable page: what came in, when, what it was worth at that minute, and a link to check every number.
+
+It does three things:
+
+1. **Statement.** Paste a wallet address, pick a period and a currency. No wallet connection and no login for this part.
+2. **Signed link for the accountant.** Connect the wallet that received the payments and sign the statement. The accountant opens the link at `/verify`, without a wallet, and sees each row rechecked against Solana and CoinGecko.
+3. **Invoice.** `/invoice` makes a Solana Pay link and QR code for a USDC payment with an invoice number. When the client pays, the statement marks that row "For invoice n".
 
 What the statement shows for each incoming payment:
 
@@ -12,11 +20,35 @@ What the statement shows for each incoming payment:
 - "Realisable": roughly what the payment could have been sold for. Listed tokens count at market value; unlisted tokens at no more than 2% of what their pool traded in the 24 h before the payment
 - spam airdrops and dust are folded into an "Excluded" block with the reason
 
-Read-only: no wallet connection, no login, no database.
+Why not a portfolio or trade tracker: those count trades and gains. Payslip counts income, one row per payment, priced at the minute it arrived (a pool minute candle when the token has no coin price), next to the official NBU rate. And the person who checks it needs no wallet.
+
+No database and no accounts. The server keeps only a cache of public chain and price data.
 
 Privacy of logs: the app's own code never writes the wallet address to logs. In development `next dev` prints each request URL, address included. `next start` does not print requests (checked locally), but a hosting platform may keep its own request logs with the full URL.
 
+## Signing and the accountant's link
+
+- The wallet signs a short text with the wallet, the period, the currency, the totals and a hash of every row (`solana:signMessage` through the Wallet Standard: Phantom, Solflare, Backpack). Nothing is sent on chain and there is no fee.
+- Only the wallet that received the payments can sign. If another account connects, the page says so and does not ask it to sign.
+- The statement and the signature travel in the link fragment (`/verify#...`), so our server does not store them. A link holds up to 16 KB; a longer statement asks for a shorter period.
+- `/verify` checks the signature in the browser, then calls `POST /api/recheck`. The server checks the signature again before any outside call, reads every row's transaction from the chain again and prices it again by the same rules. Each row says "Matches" or what differs.
+- "Try editing a number" on the check page changes one amount in that page only, so the accountant can see what an edited link would look like.
+- A signature shows who issued the statement and that it was not changed. It does not show where the money came from.
+
+## Invoices with Solana Pay
+
+- The invoice page asks for the receiving address, an invoice number (1 to 500) and an amount in your currency. It is converted to USDC at the current CoinGecko rate (`GET /api/invoice?currency=UAH`), and the page shows the rate and its time.
+- The link is a Solana Pay transfer request: `solana:<recipient>?amount=&spl-token=<USDC>&reference=&label=&message=`. Any Solana Pay wallet opens it from the QR code.
+- The reference key is derived from the recipient and the invoice number, so no database is needed: the statement recognises the invoice in a transaction by itself.
+- `GET /api/invoice?recipient=&number=&amount=` tells whether the invoice is paid in full, paid less than asked, or not paid yet. Spam transactions that reuse a reference do not hide a real payment.
+
 ## For judges (60 seconds)
+
+1. Open https://payslip-solana.vercel.app, paste any Solana address that receives payments, pick a period and a currency, press "Build statement". A busy wallet can take half a minute the first time; the page keeps asking and shows how far it got.
+2. To try signing, use a wallet you control in Phantom, Solflare or Backpack, then open the link it gives you in a private window: that is what the accountant sees.
+3. Open https://payslip-solana.vercel.app/invoice for the Solana Pay link and QR code.
+
+To run it locally:
 
 ```bash
 cp .env.example .env.local   # all values are optional
@@ -65,7 +97,7 @@ A statement covers a fixed set: the newest 300 transactions of the period. It is
 | `/coins/{id}/market_chart/range` | Price of USDC, USDT and SOL (one series per statement), and the fallback for listed tokens when no pool traded near the payment (hourly points for older dates) |
 | `/onchain/networks/solana/pools/{pool}/ohlcv/hour` | 24 h trading volume before the payment: tells a real token from a spam airdrop and caps "Realisable" for unlisted tokens |
 | `/coins/usd-coin/history` | Market USD rate in UAH, EUR, NGN, INR, PHP on the payment day |
-| `/simple/price` | Same rate for today |
+| `/simple/price` | Same rate for today, and the USDC price for invoices |
 
 Every statement lists the endpoints it used under the table, and each row links to the coin or pool page so anyone can recheck the price.
 
@@ -74,6 +106,8 @@ Every statement lists the endpoints it used under the table, and each row links 
 - `getTokenAccountsByOwner` (spl-token and Token-2022) finds the wallet's token accounts, because a token transfer names the token account, not the wallet.
 - `getSignaturesForAddress` on the wallet and each token account lists transactions in the period.
 - `getTransaction` (jsonParsed, version 1) gives balances before and after. A payment counts as income when the wallet's balance of one token goes up and nothing else goes down, except its own fee and one account rent. Swaps, purchases and rent refunds are not income. The sender is the owner of the source account in the transfer instruction.
+- Wallet Standard `solana:signMessage` signs the statement (ed25519, checked with `@noble/curves` in the browser and on the server).
+- Solana Pay transfer requests with a `reference` key make invoices. `getSignaturesForAddress` on the reference, crossed with the recipient's USDC accounts, finds the payment.
 
 ## Known limits
 
