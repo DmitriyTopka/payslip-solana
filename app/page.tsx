@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { connection } from "next/server";
 import Statement, { type Demo } from "./Statement";
 import type { Currency } from "@/lib/types";
 
@@ -19,7 +20,13 @@ function demo(): Demo | null {
 export default function Home() {
   return (
     <Suspense fallback={<main className="mx-auto max-w-5xl px-5 py-10 text-sm text-slate-400">Loading...</main>}>
-      <Statement demo={demo()} />
+      <WithDemo />
     </Suspense>
   );
+}
+
+// Rendered at request time, so the demo settings and today's date are read per request.
+async function WithDemo() {
+  await connection();
+  return <Statement demo={demo()} />;
 }
