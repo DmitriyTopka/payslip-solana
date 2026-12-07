@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import SignPanel from "./SignPanel";
 import type { Computing, Currency, Payslip, PayslipRow, PriceSource } from "@/lib/types";
 
@@ -136,25 +137,52 @@ function Attribution() {
   );
 }
 
-export default function Statement({ demoWallet }: { demoWallet?: string | null }) {
-  const [address, setAddress] = useState("");
+export type Demo = { wallet: string; from: string; to: string; currency: Currency; example: boolean };
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+export default function Statement({ demo }: { demo?: Demo | null }) {
+  const params = useSearchParams();
+  const [address, setAddress] = useState(() => params.get("address") ?? "");
   // Rendered at request time (see page.tsx Suspense), so the clock is fresh.
   const [today] = useState(() => iso(new Date()));
-  const [from, setFrom] = useState(() => iso(new Date(Date.now() - 30 * 86400_000)));
-  const [to, setTo] = useState(today);
-  const [currency, setCurrency] = useState<Currency>("UAH");
+  const [from, setFrom] = useState(() => { const f = params.get("from"); return f && DATE.test(f) ? f : iso(new Date(Date.now() - 30 * 86400_000)); });
+  const [to, setTo] = useState(() => { const t = params.get("to"); return t && DATE.test(t) ? t : today; });
+  const [currency, setCurrency] = useState<Currency>(() => { const c = (params.get("currency") || "").toUpperCase() as Currency; return CURRENCIES.includes(c) ? c : "UAH"; });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<Payslip | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
 
-  async function submit(e: React.FormEvent) {
+  // A link with ?address=&from=&to=&currency= builds the statement on open (the demo link uses it).
+  const started = useRef(false);
+  useEffect(() => {
+    if (started.current || !params.get("address")) return;
+    started.current = true;
+    void build({ address, from, to, currency });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function submit(e: React.FormEvent) {
     e.preventDefault();
+    void build({ address, from, to, currency });
+  }
+
+  function tryDemo() {
+    if (!demo) return;
+    setAddress(demo.wallet);
+    setFrom(demo.from);
+    setTo(demo.to);
+    setCurrency(demo.currency);
+    window.history.replaceState(null, "", `/?${new URLSearchParams({ address: demo.wallet, from: demo.from, to: demo.to, currency: demo.currency })}`);
+    void build({ address: demo.wallet, from: demo.from, to: demo.to, currency: demo.currency });
+  }
+
+  async function build(f: { address: string; from: string; to: string; currency: Currency }) {
     setLoading(true);
     setError(null);
     setData(null);
     try {
-      const q = new URLSearchParams({ address: address.trim(), from, to, currency });
+      const q = new URLSearchParams({ address: f.address.trim(), from: f.from, to: f.to, currency: f.currency });
       // 202 = still computing: the server keeps what it fetched, so asking again continues the work.
       // Give up only when nothing has moved for 90 seconds.
       let lastKey = "";
@@ -203,6 +231,7 @@ export default function Statement({ demoWallet }: { demoWallet?: string | null }
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Payslip</h1>
           <p className="mt-1 text-sm text-slate-500">Crypto payments you received, in your own currency. Every rate has a source you can check.</p>
+          <p className="mt-1 text-sm text-slate-500">For freelancers paid in USDC or SOL who report income in hryvnia, euro, naira, rupees or pesos. Your accountant checks it without a wallet.</p>
         </div>
         <Attribution />
       </header>
@@ -229,10 +258,18 @@ export default function Statement({ demoWallet }: { demoWallet?: string | null }
         <button disabled={loading} className="rounded-lg bg-slate-900 px-5 py-2 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50">
           {loading ? "Building..." : "Build statement"}
         </button>
-        {demoWallet && (
-          <button type="button" onClick={() => setAddress(demoWallet)} className="text-left text-sm text-slate-500 underline underline-offset-2 hover:text-slate-800 sm:col-span-5">
-            Try a demo wallet
-          </button>
+        {demo && (
+          <div className="flex flex-wrap items-center gap-3 text-sm sm:col-span-5">
+            <button type="button" disabled={loading} onClick={tryDemo} className="rounded-lg border border-slate-300 px-4 py-2 font-medium hover:bg-slate-50 disabled:opacity-50">
+              Try a demo wallet
+            </button>
+            {demo.example && (
+              <a href="/example" className="rounded-lg border border-slate-300 px-4 py-2 font-medium hover:bg-slate-50">
+                See what your accountant sees
+              </a>
+            )}
+            <span className="text-xs text-slate-500">Demo wallet: the payments in it were sent by the author of Payslip for this demo.</span>
+          </div>
         )}
       </form>
 
@@ -251,6 +288,11 @@ export default function Statement({ demoWallet }: { demoWallet?: string | null }
             </p>
           </div>
 
+          <p className="mb-3 text-base text-slate-900">
+            {data.totals.counts.ok} {data.totals.counts.ok === 1 ? "payment" : "payments"} received, worth <span className="font-semibold">{money(data.totals.market, cur)}</span> at the market rate
+            {data.totals.nbu != null && <> and <span className="font-semibold">{money(data.totals.nbu, cur)}</span> at the NBU rate</>}
+            {data.totals.counts.excluded > 0 && <>. {data.totals.counts.excluded} spam or dust {data.totals.counts.excluded === 1 ? "transfer" : "transfers"} left out</>}.
+          </p>
           <p className={`mb-3 rounded-lg px-4 py-2 text-xs ${data.scan.truncated ? "bg-amber-50 text-amber-800" : "bg-slate-100 text-slate-600"}`}>
             {data.scan.coverage ? (
               <>
