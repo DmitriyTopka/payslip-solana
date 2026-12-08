@@ -12,7 +12,7 @@ import { statementKey } from "./jobs";
 import { poolHistory, priceFromSeries, priceUsdAt, stableSeries, tokenMeta, type Series, type TokenInfo } from "./price";
 import { realisableUsd } from "./realisable";
 import { kopek } from "./statement";
-import { EMPTY_POOL_USD, exclusionReason, noPoolReason, rowWarnings, type PoolHistory } from "./spam";
+import { EMPTY_POOL_USD, exclusionReason, lastTradeNote, noPoolReason, rowWarnings, type PoolHistory } from "./spam";
 import { SERIES_COINS, isSeriesPriced } from "./stables";
 import type { Computing, Currency, FxRate, IncomingTransfer, Payslip, PayslipRow, PriceSource } from "./types";
 
@@ -194,7 +194,8 @@ export async function buildPayslip(address: string, from: string, to: string, cu
       if (price.endpoint && price.route === "pool") endpoints.add("/onchain/networks/solana/pools/{pool}/ohlcv/minute");
       if (price.endpoint && price.route === "coin") endpoints.add("/coins/{id}/market_chart/range");
       if (price.status !== "ok" || !price.usd) {
-        rows[i] = { ...row, status: "not_priced", reason: price.reason ?? "No price found near the payment time" };
+        const dead = lastTradeNote(info.meta.lastTradeTs, t.time, "payment");
+        rows[i] = { ...row, status: "not_priced", reason: [price.reason ?? "No price found near the payment time", dead].filter(Boolean).join(". ") };
         return;
       }
       const day = dateOf(t.time);
@@ -212,7 +213,9 @@ export async function buildPayslip(address: string, from: string, to: string, cu
           return;
         }
         endpoints.add("/onchain/networks/solana/pools/{pool}/ohlcv/hour");
-        if (price.route === "pool" && (price.reserveUsdNow ?? 0) < EMPTY_POOL_USD) notes.push("Pool is empty today, price from its history");
+        const deadNow = lastTradeNote(info.meta.lastTradeTs, Math.floor(Date.now() / 1000), "today");
+        if (deadNow) notes.push(deadNow);
+        else if (price.route === "pool" && (price.reserveUsdNow ?? 0) < EMPTY_POOL_USD) notes.push("Pool is empty today, price from its history");
       }
       const real = realisableUsd(t.amount, price, { listed: row.listed, volume24hUsd: history ? history.volume24hUsd : null });
       row = {
@@ -228,7 +231,7 @@ export async function buildPayslip(address: string, from: string, to: string, cu
       };
       if (m) endpoints.add(m.endpoint.replace(/coins\/[^/]+/, "coins/{id}"));
       const why = exclusionReason({ coinId: info.meta.coinId, valueUsd: usd, history });
-      if (why) rows[i] = { ...row, status: "excluded", reason: why };
+      if (why) rows[i] = { ...row, status: "excluded", reason: [why, lastTradeNote(info.meta.lastTradeTs, t.time, "payment")].filter(Boolean).join(". ") };
       else if (!m) rows[i] = { ...row, status: "not_priced", reason: fiatFailed.has("fx" + day) ? SOURCE_UNAVAILABLE : `No ${currency} market rate for ${day}` };
       else {
         if (!row.listed) unlisted.add(t.mint);

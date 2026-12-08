@@ -116,7 +116,7 @@ test("tiny SOL from a bot is income, then excluded as dust", () => {
   assert.equal(r[0].sender, fx.payer);
   const usd = r[0].amount * 230; // ~$0.0023
   const reason = exclusionReason({ coinId: "solana", valueUsd: usd });
-  assert.match(reason, /Dust/);
+  assert.match(reason, /Tiny amount/);
 });
 test("USDC worth $25 is kept", () => {
   assert.equal(exclusionReason({ coinId: "usd-coin", valueUsd: 25 }), null);
@@ -1546,6 +1546,29 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(expired, null);
     assert.equal(sh.result("c"), null);
     assert.equal(sh.live("c"), null);
+  });
+}
+
+// Dead tokens (CoinGecko onchain last_trade_timestamp): the pool that traded at the payment goes first,
+// and a row says when the token last traded.
+{
+  const { poolsAt, lastTrade } = await import("../lib/price.ts");
+  const { lastTradeNote } = await import("../lib/spam.ts");
+  const pool = (name, reserve, last) => ({ id: name, attributes: { address: name, name, reserve_in_usd: String(reserve), last_trade_timestamp: last }, relationships: { base_token: { data: { id: "x" } }, quote_token: { data: { id: "y" } } } });
+  // ZMB on 8 Dec 2026: the biggest pools stopped in 2024, the small USDT pool traded until Nov 2025.
+  const pools = [pool("big", 224739403, "1718961528"), pool("mid", 39115365, "1718961528"), pool("small", 4014, "1764309333")];
+  test("a payment in Nov 2025 tries the pool that still traded then before today's biggest", () => {
+    assert.deepEqual(poolsAt(pools, 1764309333 + 120).map((p) => p.id), ["small", "big", "mid"]);
+    assert.deepEqual(poolsAt(pools, 1718961528).map((p) => p.id), ["big", "mid", "small"]);
+    assert.equal(lastTrade(pools), 1764309333);
+    assert.equal(lastTrade([pool("iso", 1, "2025-05-31T19:24:29Z")]), 1748719469);
+    assert.equal(lastTrade([pool("none", 1, null)]), null);
+  });
+  test("a dead token's row names its last trade; a token that trades gets no note", () => {
+    assert.match(lastTradeNote(1748719469, 1748719469 + 30 * 86400, "payment"), /last trade anywhere was on 2025-05-31, 30 days before the payment/);
+    assert.equal(lastTradeNote(1748719469, 1748719469 + 3 * 86400, "payment"), null);
+    assert.match(lastTradeNote(1748719469, 1765000000, "today"), /No trades since 2025-05-31/);
+    assert.equal(lastTradeNote(null, 1765000000, "today"), null);
   });
 }
 

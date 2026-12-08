@@ -35,6 +35,7 @@ export type TokenMeta = {
   coinId: string | null;
   gtScore: number | null;
   maxReserveUsd: number; // best pool liquidity right now
+  lastTradeTs: number | null; // newest swap in any of its pools (CoinGecko onchain), seconds
 };
 
 export type RowStatus = "ok" | "not_priced" | "excluded";

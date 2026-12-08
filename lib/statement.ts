@@ -358,7 +358,7 @@ export function compareRow(link: CanonRow, fresh: FreshRow | undefined): RowChec
     const value = (rate: number | null) => (fresh.amount != null && fresh.usdPrice != null && rate != null ? kopek(fresh.amount * fresh.usdPrice * rate) : null);
     cmp("value", link.fiatValue, value(fresh.fiatRate), 0.01, fmtFiat);
     cmp("NBU value", link.nbuValue, value(fresh.nbuRate), 0.01, fmtFiat);
-    cmp("realisable value", link.realisableValue, fresh.realisableFiat == null ? null : kopek(fresh.realisableFiat), 0.01, fmtFiat);
+    cmp("if-sold value", link.realisableValue, fresh.realisableFiat == null ? null : kopek(fresh.realisableFiat), 0.01, fmtFiat);
   } else if (fresh.usdPrice != null && fresh.fiatRate != null && !fresh.excludedReason) {
     // Marked "not priced", which lowers the total: a price found now means the row was left out.
     reasons.push(`a price is available for this payment: $${fmtPrice(fresh.usdPrice)}`);
@@ -448,7 +448,7 @@ export function compareTotals(c: Canon, fresh?: (FreshRow | undefined)[]): Total
     }
   }
   const real = sum((r) => r.realisableValue);
-  if (real !== c.totals.realisable) reasons.push(`realisable rows add up to ${fmtFiat(real)}, the total says ${fmtFiat(c.totals.realisable)}`);
+  if (real !== c.totals.realisable) reasons.push(`if-sold values add up to ${fmtFiat(real)}, the total says ${fmtFiat(c.totals.realisable)}`);
   const notPriced = c.rows.some((r) => r.status === "not_priced");
   const want = {
     market: c.incomplete.scan || notPriced,
@@ -482,7 +482,7 @@ export function checkCoverage(c: Canon, cov: FreshCoverage, signed = true): Cove
   }
   if (cov.onChain !== count) return { ok: false, missing, text: `on chain ${plural(cov.onChain, "transaction")} in the period, the statement says ${count}` };
   const all = count === 1 ? "the only transaction of the period is covered" : `all ${count} transactions of the period are covered`;
-  return { ok: true, missing, text: `${all}, ${plural(c.excluded.length, "payment")} left out as spam or dust` };
+  return { ok: true, missing, text: `${all}, ${plural(c.excluded.length, "payment")} left out as spam or tiny amounts` };
 }
 
 const utc = (ts: number) => new Date(ts * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC";
@@ -525,7 +525,7 @@ export function incompleteReasons(c: Canon): string[] {
   if (np) out.push(`${plural(np, "payment")} without a price`);
   if (c.incomplete.scan) out.push(`it covers only the newest ${plural(Number(c.coverage?.count ?? 0), "transaction")} of the period`);
   if (!np && !c.incomplete.scan && c.incomplete.nbu) out.push("some payments have no NBU rate");
-  if (!np && !c.incomplete.scan && c.incomplete.realisable) out.push("some payments have no realisable value");
+  if (!np && !c.incomplete.scan && c.incomplete.realisable) out.push("some payments have no if-sold value");
   return out;
 }
 
@@ -549,10 +549,10 @@ export function verdict(c: Canon, signed: boolean, rows: RowCheck[], excluded: R
     {
       state: exBad ? "fail" : "ok",
       text: !ex
-        ? "Excluded payments: none"
+        ? "Left-out payments: none"
         : exBad
-          ? `Excluded payments: ${exBad} of ${ex} should not have been excluded`
-          : `Excluded payments rechecked: ${ex === 1 ? "the only one is" : `all ${ex} are`} really spam or dust`,
+          ? `Left-out payments: ${exBad} of ${ex} should not have been left out`
+          : `Left-out payments rechecked: ${ex === 1 ? "the only one is" : `all ${ex} are`} really spam or tiny amounts`,
     },
     { state: totals.ok ? "ok" : "fail", text: totals.ok ? "Totals add up from the rows" : `Totals do not add up: ${totals.reasons.join("; ")}` },
     { state: !coverage.ok ? "fail" : coverage.partial ? "warn" : "ok", text: `Coverage: ${coverage.text}` },

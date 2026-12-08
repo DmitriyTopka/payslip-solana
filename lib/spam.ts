@@ -25,7 +25,7 @@ export function historyFromCandles(candles: number[][], paymentTs: number): Pool
 // Returns a human reason if the row should go to "Excluded", else null.
 export function exclusionReason(input: { coinId: string | null; valueUsd: number | null; history?: PoolHistory | null }): string | null {
   const { coinId, valueUsd, history } = input;
-  if (valueUsd != null && valueUsd < DUST_USD) return `Dust: worth less than $${DUST_USD}`;
+  if (valueUsd != null && valueUsd < DUST_USD) return `Tiny amount: worth less than $${DUST_USD}`;
   if (coinId) return null;
   // Not listed on CoinGecko: keep only if its pool really traded around the payment.
   if (!history) return "Unlisted token with no trading history before the payment";
@@ -42,6 +42,18 @@ export function exclusionReason(input: { coinId: string | null; valueUsd: number
 // Rows without a price and no CoinGecko listing and no pool at all are spam, not "not priced".
 export function noPoolReason(coinId: string | null, poolCount: number): string | null {
   return !coinId && poolCount === 0 ? "Unlisted token with no trading pool" : null;
+}
+
+// A token whose pools stopped trading: the date of the last swap anywhere (CoinGecko onchain),
+// when it is more than a week before `at` (the payment, or now). Null for a token that trades.
+export const DEAD_AFTER_S = 7 * 86400; // CoinGecko calls a pool inactive after 7 days without a swap
+export function lastTradeNote(lastTradeTs: number | null, at: number, what: "payment" | "today"): string | null {
+  if (lastTradeTs == null || at - lastTradeTs <= DEAD_AFTER_S) return null;
+  const date = new Date(lastTradeTs * 1000).toISOString().slice(0, 10);
+  const days = Math.floor((at - lastTradeTs) / 86400);
+  return what === "payment"
+    ? `Its last trade anywhere was on ${date}, ${days} days before the payment (CoinGecko onchain data)`
+    : `No trades since ${date}: the token is dead today, its price comes from the pool's history`;
 }
 
 // Visible warnings that do not exclude a row.

@@ -11,7 +11,7 @@ const HOUR = 3600_000;
 type GtToken = { data?: { attributes?: { symbol?: string; name?: string; coingecko_coin_id?: string | null; gt_score?: number | null } } } | null;
 type GtPool = {
   id: string;
-  attributes: { address: string; name: string; reserve_in_usd: string };
+  attributes: { address: string; name: string; reserve_in_usd: string; last_trade_timestamp?: number | string | null };
   relationships: { base_token: { data: { id: string } }; quote_token: { data: { id: string } } };
 };
 type GtPools = { data?: GtPool[] } | null;
@@ -23,7 +23,9 @@ export type TokenInfo = { meta: TokenMeta; pools: GtPool[] };
 // Token info + pools sorted by liquidity (best first). HTTP responses are cached in lib/http.
 export async function tokenMeta(mint: string, budget: Budget): Promise<TokenInfo> {
   const info = await onchain<GtToken>(`/networks/solana/tokens/${mint}/info`, 24 * HOUR, budget);
-  const pr = await onchain<GtPools>(`/networks/solana/tokens/${mint}/pools?page=1`, HOUR, budget);
+  // include_inactive_source: pools of a token nobody trades any more are listed too, each with the
+  // time of its last swap. That date is what a statement shows for a dead token.
+  const pr = await onchain<GtPools>(`/networks/solana/tokens/${mint}/pools?page=1&include_inactive_source=true`, HOUR, budget);
   const a = info?.data?.attributes ?? {};
   const pools = [...(pr?.data ?? [])].sort((x, y) => Number(y.attributes.reserve_in_usd) - Number(x.attributes.reserve_in_usd));
   const meta: TokenMeta = {
@@ -33,8 +35,18 @@ export async function tokenMeta(mint: string, budget: Budget): Promise<TokenInfo
     coinId: a.coingecko_coin_id || null,
     gtScore: typeof a.gt_score === "number" ? a.gt_score : null,
     maxReserveUsd: pools.length ? Number(pools[0].attributes.reserve_in_usd) || 0 : 0,
+    lastTradeTs: lastTrade(pools),
   };
   return { meta, pools };
+}
+
+// Newest swap across the pools, in seconds. The field is a unix time or an ISO date.
+export function lastTrade(pools: GtPool[]): number | null {
+  const ts = pools
+    .map((p) => p.attributes.last_trade_timestamp)
+    .map((v) => (typeof v === "number" ? v : typeof v === "string" ? (/^\d+$/.test(v) ? Number(v) : Date.parse(v) / 1000) : NaN))
+    .filter((v) => Number.isFinite(v) && v > 0);
+  return ts.length ? Math.max(...ts) : null;
 }
 
 function nearest(points: number[][], ts: number) {
@@ -42,10 +54,12 @@ function nearest(points: number[][], ts: number) {
 }
 
 async function coinRoute(coinId: string, ts: number, budget: Budget): Promise<PriceSource | null> {
-  // Hour-aligned window so payments in the same hour share one call.
+  // Hour-aligned window so payments in the same hour share one call. interval=hourly always: without
+  // it CoinGecko gives 5-minute points for the last day and hourly ones later, so a row signed on the
+  // payment day would be rechecked against a different point the next day.
   const start = Math.floor(ts / 3600) * 3600 - 3600;
   const end = start + 3 * 3600;
-  const q = `/coins/${coinId}/market_chart/range?vs_currency=usd&from=${start}&to=${end}`;
+  const q = `/coins/${coinId}/market_chart/range?vs_currency=usd&from=${start}&to=${end}&interval=hourly`;
   const isPast = end * 1000 < Date.now() - HOUR;
   const r = await cg<Chart>(q, isPast ? FOREVER : 5 * 60_000, budget);
   const pts = (r.prices ?? []).map(([t, v]) => [Math.round(t / 1000), v]);
@@ -100,6 +114,18 @@ export async function poolHistory(token: TokenInfo, ts: number, budget: Budget, 
 
 export const MAX_POOLS_TRIED = 3;
 
+// Pools to try for a payment at `ts`: those that still traded at that time first (their last swap
+// is not earlier than an hour before the payment), each group by liquidity. Today's biggest pool
+// may have stopped trading long before the payment, while the one that priced it is small now.
+export function poolsAt(pools: GtPool[], ts: number): GtPool[] {
+  const lastOf = (p: GtPool) => lastTrade([p]);
+  const alive = (p: GtPool) => {
+    const t = lastOf(p);
+    return t == null || t >= ts - 3600;
+  };
+  return [...pools.filter(alive), ...pools.filter((p) => !alive(p))];
+}
+
 // Minute candles of up to 3 pools (most liquid today first: it may not have existed back then),
 // then the CoinGecko coin price (hourly points for older dates). Never returns a zero price.
 // Fetch errors propagate: the caller shows "price source unavailable", not a guess.
@@ -110,7 +136,7 @@ export async function priceUsdAt(token: TokenInfo, ts: number, budget: Budget): 
     if (p && p.usd) return checkGap(p);
   }
   let last: PriceSource | null = null;
-  for (const pool of pools.slice(0, MAX_POOLS_TRIED)) {
+  for (const pool of poolsAt(pools, ts).slice(0, MAX_POOLS_TRIED)) {
     const p = checkGap(await poolRoute(meta.mint, pool, ts, budget));
     if (p.status === "ok" && p.usd) return p;
     last = p;
@@ -132,7 +158,7 @@ export async function stableSeries(coinId: string, fromTs: number, toTs: number,
   const endpoints: string[] = [];
   for (let start = fromTs; start <= toTs; start += CHUNK_S) {
     const end = Math.min(start + CHUNK_S, toTs);
-    const q = `/coins/${coinId}/market_chart/range?vs_currency=usd&from=${start - 3600}&to=${end + 3600}`;
+    const q = `/coins/${coinId}/market_chart/range?vs_currency=usd&from=${start - 3600}&to=${end + 3600}&interval=hourly`;
     const isPast = (end + 3600) * 1000 < Date.now() - HOUR;
     const r = await cg<Chart>(q, isPast ? FOREVER : 5 * 60_000, budget);
     for (const [t, v] of r.prices ?? []) points.push([Math.round(t / 1000), v]);

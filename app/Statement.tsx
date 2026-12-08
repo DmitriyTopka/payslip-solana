@@ -232,7 +232,7 @@ function Attribution() {
 
 export type Sample = {
   from: string; to: string; currency: Currency; count: number; market: string; nbu: string | null;
-  row: { amount: string; symbol: string; ts: string; usdPrice: string | null; pointTs: string | null; value: string | null } | null;
+  row: { amount: string; symbol: string; ts: string; usdPrice: string | null; pointTs: string | null; route: string | null; value: string | null } | null;
 };
 export type Demo = { wallet: string; from: string; to: string; currency: Currency; example: boolean; sample?: Sample | null };
 
@@ -249,10 +249,10 @@ function SampleCard({ s }: { s: Sample }) {
       </p>
       {s.row && s.row.usdPrice && (
         <p className="mt-1 text-slate-600">
-          One row: {Number(s.row.amount)} {s.row.symbol} on {when} UTC, USD {Number(s.row.usdPrice).toFixed(4)} from the CoinGecko price point {gap == null ? "nearest the payment" : gap < 1 ? "of that minute" : `${gap} min from the payment`}, {money(Number(s.row.value), s.currency)}. Every row links to its price source.
+          One row: {Number(s.row.amount)} {s.row.symbol} on {when} UTC, {usdPrice(Number(s.row.usdPrice))} from the {s.row.route === "pool" ? "GeckoTerminal pool" : "CoinGecko"} price point {gap == null ? "nearest the payment" : gap < 1 ? "of that minute" : `${gap} min from the payment`}, {s.row.value != null ? money(Number(s.row.value), s.currency) : "-"}. Every priced row links to its price source.
         </p>
       )}
-      <p className="mt-1 text-slate-600">Send the statement as a link: your accountant opens it, and every number is checked again against Solana and CoinGecko. Change one number and that row turns red.</p>
+      <p className="mt-1 text-slate-600">Send the statement as a link: your accountant opens it, and every number is checked again against Solana, CoinGecko{s.nbu != null ? " and the National Bank of Ukraine" : ""}. Change one number and that row turns red.</p>
     </div>
   );
 }
@@ -375,15 +375,15 @@ export default function Statement({ demo }: { demo?: Demo | null }) {
         </label>
         <label className="text-sm">
           <span className="mb-1 block text-slate-600">From</span>
-          <input type="date" value={from} required max={to || undefined} onChange={(e) => setFrom(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2" />
+          <input type="date" value={from} required max={to || undefined} onChange={(e) => setFrom(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2" />
         </label>
         <label className="text-sm">
           <span className="mb-1 block text-slate-600">To</span>
-          <input type="date" value={to} required min={from || undefined} max={today || undefined} onChange={(e) => setTo(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-2" />
+          <input type="date" value={to} required min={from || undefined} max={today || undefined} onChange={(e) => setTo(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2" />
         </label>
         <label className="text-sm">
           <span className="mb-1 block text-slate-600">Currency</span>
-          <select value={currency} onChange={(e) => setCurrency(e.target.value as Currency)} className="rounded-lg border border-slate-300 bg-white px-3 py-2">
+          <select value={currency} onChange={(e) => setCurrency(e.target.value as Currency)} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2">
             {CURRENCIES.map((c) => <option key={c}>{c}</option>)}
           </select>
         </label>
@@ -449,7 +449,7 @@ export default function Statement({ demo }: { demo?: Demo | null }) {
                 `${data.totals.counts.ok} payments, CoinGecko USD to ${cur}.`,
                 data.totals.marketIncomplete ? `Incomplete: ${[data.scan.truncated ? "not every transaction of the period is covered" : "", data.totals.counts.not_priced ? `${data.totals.counts.not_priced} payments could not be priced` : ""].filter(Boolean).join(", ")}.` : "",
                 data.totals.nbu == null ? `Central bank rates are shown for UAH only.` : "",
-                data.totals.unlistedCount ? `Includes ${data.totals.unlistedCount} unlisted ${data.totals.unlistedCount === 1 ? "token" : "tokens"} at market price, see realisable.` : "",
+                data.totals.unlistedCount ? `Includes ${data.totals.unlistedCount} unlisted ${data.totals.unlistedCount === 1 ? "token" : "tokens"} at market price, see If sold.` : "",
               ].filter(Boolean).join(" ")} />
             {data.totals.nbu != null && (
               <Total label="Total at NBU rate" help="nbu" value={money(data.totals.nbu, cur)} hint={data.totals.nbuIncomplete ? `Incomplete: ${incompleteWhy(data, "no NBU rate for its day", data.rows.filter((r) => r.status === "ok" && r.valueFiatNbu == null).length)}` : "Official rate of the National Bank of Ukraine on each day"} />

@@ -13,11 +13,12 @@ async function sample(): Promise<Demo["sample"]> {
   if (!link) return null;
   try {
     const { c } = await decodeLink(link.split("#")[1] ?? "");
+    if (c.wallet !== process.env.DEMO_WALLET) return null; // the card says "from the demo wallet"
     const row = c.rows.find((r) => r.status === "ok" && r.symbol === "USDC") ?? c.rows.find((r) => r.status === "ok");
     return {
       from: c.from, to: c.to, currency: c.currency, count: c.rows.filter((r) => r.status === "ok").length,
       market: c.totals.market, nbu: c.totals.nbu,
-      row: row ? { amount: row.amount, symbol: row.symbol, ts: row.ts, usdPrice: row.usdPrice, pointTs: row.pointTs, value: row.fiatValue } : null,
+      row: row ? { amount: row.amount, symbol: row.symbol, ts: row.ts, usdPrice: row.usdPrice, pointTs: row.pointTs, route: row.priceRoute, value: row.fiatValue } : null,
     };
   } catch {
     return null;
