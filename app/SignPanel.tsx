@@ -120,7 +120,7 @@ export default function SignPanel({ payslip }: { payslip: Payslip }) {
       </p>
       {fresh && !link && (
         <p className="mb-3 rounded bg-amber-50 px-3 py-2 text-xs text-amber-800">
-          {payslip.scan.asOf != null ? "This period ends today. Payments that arrive later will be missing from what you sign, and" : "Some payments here are only a few hours old, and"} CoinGecko can still revise prices of the last few hours. Your accountant&apos;s check may then show a row or the coverage in red. For a statement that stays green, sign it once the period is over and its last payment is at least 3 hours old.
+          {payslip.scan.asOf != null ? "This period ends today. Payments that arrive later will be missing from what you sign, and" : "Some payments here are only a few hours old, and"} CoinGecko can still revise prices of the last few hours and today&apos;s exchange rate. Your accountant&apos;s check may then show a row or the coverage in red. For a statement that stays green, sign it once the period is over and its last payment is at least 3 hours old.
         </p>
       )}
       {tooLong != null ? (
