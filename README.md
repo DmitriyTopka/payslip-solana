@@ -114,7 +114,7 @@ A statement covers a fixed set: the newest 300 transactions of the period. It is
 | `/onchain/networks/solana/pools/{pool}/ohlcv/minute` | Price near the payment minute for tokens without a coin price: the last trade in one of those pools within 60 minutes |
 | `/coins/{id}/market_chart/range?interval=hourly` | Price of USDC, USDT and SOL (one series per statement), and the fallback for listed tokens when no pool traded near the payment. `interval=hourly` always: without it CoinGecko returns 5-minute points for the last day and hourly ones later, so a row signed on the payment day would be rechecked against another point the next day |
 | `/onchain/simple/networks/solana/token_price/{addresses}?include_inactive_source=true` | "Worth today" for every priced token in one call; a dead token gets its last trade price |
-| `/onchain/networks/solana/pools/{pool}/ohlcv/hour` | 24 h trading volume before the payment: tells a real token from a spam airdrop and caps "Realisable" for unlisted tokens |
+| `/onchain/networks/solana/pools/{pool}/ohlcv/hour` | 24 h trading volume before the payment: tells a real token from a spam airdrop and caps "If sold" for unlisted tokens |
 | `/coins/usd-coin/history` | Market USD rate in UAH, EUR, NGN, INR, PHP on the payment day |
 | `/simple/price` | Same rate for today, and the USDC price for invoices |
 
