@@ -47,7 +47,8 @@ function senderOf(tx: ParsedTx, wallet: string, mint: string, keys: string[]): s
 
 // Income = a mint balance of the wallet went up, and nothing else went down in the same
 // transaction. The wallet may lose SOL only for its own fee plus one account rent.
-// A SOL gain no bigger than one rent in a tx that closes an account is a refund, not income.
+// A SOL gain no bigger than the balances of token accounts the tx closes into the wallet is a refund,
+// and SOL withdrawn from a stake account is the wallet's own: neither is income.
 export function incomingFromTx(tx: ParsedTx, wallet: string): IncomingTransfer[] {
   const m = tx.meta;
   if (!m || m.err) return [];
@@ -65,7 +66,23 @@ export function incomingFromTx(tx: ParsedTx, wallet: string): IncomingTransfer[]
 
   const feePaid = keys[0] === wallet ? BigInt(m.fee ?? 5000) : BigInt(0);
   const solAllowance = feePaid + BigInt(TOKEN_ACCOUNT_RENT_LAMPORTS);
-  const closes = allIxs(tx).some((ix) => ixType(ix) === "closeAccount");
+  // Rent returned to the wallet by closing token accounts: the closed account's lamports minus any
+  // wrapped SOL it held (that SOL is a real transfer when the account was someone else's).
+  let refundLamports = BigInt(0);
+  for (const ix of allIxs(tx)) {
+    if (ixType(ix) !== "closeAccount" || ixInfo(ix).destination !== wallet) continue;
+    const i = keys.indexOf(ixInfo(ix).account);
+    if (i < 0) continue;
+    const wrapped = (m.preTokenBalances ?? []).find((b) => b.accountIndex === i && b.mint === SOL_MINT);
+    const rent = BigInt(m.preBalances[i] ?? 0) - BigInt(wrapped?.uiTokenAmount.amount ?? "0");
+    if (rent > BigInt(0)) refundLamports += rent;
+  }
+  // SOL the wallet withdraws from its own stake account is its own money coming back, not a payment.
+  let stakeBack = BigInt(0);
+  for (const ix of allIxs(tx)) {
+    const info = ixInfo(ix) as Record<string, unknown>;
+    if (ix.program === "stake" && ixType(ix) === "withdraw" && info.destination === wallet && info.withdrawAuthority === wallet) stakeBack += BigInt(Number(info.lamports ?? 0));
+  }
 
   const ups: [string, number][] = [];
   for (const [mint, v] of raw) {
@@ -73,10 +90,8 @@ export function incomingFromTx(tx: ParsedTx, wallet: string): IncomingTransfer[]
     if (v.units > BigInt(0)) ups.push([mint, Number(v.units) / 10 ** v.decimals]);
   }
   if (solTotal < -solAllowance) return []; // paid more SOL than fee + rent: a purchase
-  if (solTotal > BigInt(0)) {
-    const refund = closes && solTotal <= BigInt(TOKEN_ACCOUNT_RENT_LAMPORTS);
-    if (!refund) ups.push([SOL_MINT, Number(solTotal) / 1e9]);
-  }
+  const solIncome = solTotal - refundLamports - stakeBack;
+  if (solIncome > BigInt(0)) ups.push([SOL_MINT, Number(solIncome) / 1e9]);
   return ups.map(([mint, amount]) => ({
     signature: tx.transaction.signatures[0],
     time: tx.blockTime ?? 0,

@@ -41,6 +41,60 @@ test("buying a token for 0.008 SOL is not income", () => {
 test("rent refund from closing a token account is not income", () => {
   assert.deepEqual(incomingFromTx(fx.txs.rent_refund_on_close, W), []);
 });
+test("closing three token accounts into the wallet is a refund, not income", () => {
+  const t = structuredClone(fx.txs.rent_refund_on_close);
+  const ix = t.transaction.message.instructions[0];
+  t.transaction.message.accountKeys.push({ pubkey: "WOldAta2" }, { pubkey: "WOldAta3" });
+  t.transaction.message.instructions.push(
+    { ...ix, parsed: { ...ix.parsed, info: { ...ix.parsed.info, account: "WOldAta2" } } },
+    { ...ix, parsed: { ...ix.parsed, info: { ...ix.parsed.info, account: "WOldAta3" } } },
+  );
+  t.meta.preBalances = [1000000000, 2039280, 2039280, 2039280];
+  t.meta.postBalances = [1000000000 + 3 * 2039280 - 5000, 0, 0, 0];
+  assert.deepEqual(incomingFromTx(t, W), []);
+});
+test("SOL withdrawn from the wallet's own stake account is not income", () => {
+  const t = structuredClone(fx.txs.rent_refund_on_close);
+  t.transaction.message.accountKeys[1] = { pubkey: "StakeAcc" };
+  t.transaction.message.instructions = [{ program: "stake", programId: "Stake11111111111111111111111111111111111111", parsed: { type: "withdraw", info: { stakeAccount: "StakeAcc", destination: W, withdrawAuthority: W, lamports: 10e9 } } }];
+  t.meta.preBalances = [1000000000, 10e9];
+  t.meta.postBalances = [1000000000 + 10e9 - 5000, 0];
+  t.meta.preTokenBalances = [];
+  assert.deepEqual(incomingFromTx(t, W), []);
+});
+test("50 SOL paid in the same transaction as a stake withdrawal is still income", () => {
+  const t = structuredClone(fx.txs.rent_refund_on_close);
+  t.transaction.message.accountKeys[1] = { pubkey: "StakeAcc" };
+  t.transaction.message.instructions = [{ program: "stake", programId: "Stake11111111111111111111111111111111111111", parsed: { type: "withdraw", info: { stakeAccount: "StakeAcc", destination: W, withdrawAuthority: W, lamports: 10e9 } } }];
+  t.meta.preBalances = [1000000000, 10e9];
+  t.meta.postBalances = [1000000000 + 60e9 - 5000, 0];
+  t.meta.preTokenBalances = [];
+  const r = incomingFromTx(t, W);
+  assert.equal(r.length, 1);
+  assert.ok(Math.abs(r[0].amount - 49.999995) < 1e-9);
+});
+test("someone else's stake withdrawn to the wallet is income", () => {
+  const t = structuredClone(fx.txs.rent_refund_on_close);
+  t.transaction.message.accountKeys[1] = { pubkey: "StakeAcc" };
+  t.transaction.message.instructions = [{ program: "stake", programId: "Stake11111111111111111111111111111111111111", parsed: { type: "withdraw", info: { stakeAccount: "StakeAcc", destination: W, withdrawAuthority: "OtherAuth", lamports: 10e9 } } }];
+  t.meta.preBalances = [1000000000, 10e9];
+  t.meta.postBalances = [1000000000 + 10e9, 0];
+  t.meta.preTokenBalances = [];
+  assert.equal(incomingFromTx(t, W).length, 1);
+});
+test("someone else's wrapped SOL account closed into the wallet: the 5 SOL inside is income, the rent is not", () => {
+  const t = structuredClone(fx.txs.rent_refund_on_close);
+  t.meta.preBalances = [1000000000, 5e9 + 2039280];
+  t.meta.postBalances = [1000000000 + 5e9 + 2039280, 0];
+  t.meta.preTokenBalances = [{ accountIndex: 1, owner: "SomeoneElse", mint: "So11111111111111111111111111111111111111112", uiTokenAmount: { amount: String(5e9), decimals: 9, uiAmountString: "5" } }];
+  t.transaction.message.accountKeys[0].signer = false;
+  t.transaction.message.accountKeys.unshift({ pubkey: "FeePayerX", signer: true });
+  t.meta.preBalances.unshift(1e9); t.meta.postBalances.unshift(1e9 - 5000);
+  t.meta.preTokenBalances[0].accountIndex = 2;
+  const r = incomingFromTx(t, W);
+  assert.equal(r.length, 1);
+  assert.equal(r[0].amount, 5);
+});
 test("outgoing payment is not income", () => {
   assert.deepEqual(incomingFromTx(fx.txs.outgoing_usdc, W), []);
 });
@@ -319,6 +373,10 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(st.verifySignature(message, sig, signer), true);
     assert.equal(tamperedOk, false);
     assert.equal(st.verifySignature(message, sig, "11111111111111111111111111111111"), false);
+    // Forged signature R = identity point, s = 0: passes ZIP-215 on small-order keys, must fail here.
+    const forged = bs58.encode(Uint8Array.from([1, ...new Array(63).fill(0)]));
+    assert.equal(st.verifySignature(message, forged, "11111111111111111111111111111111"), false);
+    assert.equal(st.verifySignature(message, forged, "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM"), false);
   });
 
   // Link: round trip, size limits, damaged input.
@@ -888,6 +946,7 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.match(periodError("2026-12-01", "2026-12-05", "2026-12-04"), /future/);
     assert.match(periodError("2024-01-01", "2025-11-21", "2026-12-04"), /one year/);
     assert.match(periodError("2025-11-22", "2025-11-21", "2026-12-04"), /after the end/);
+    assert.match(periodError("2026-02-30", "2026-03-01", "2026-12-04"), /Dates must look like/);
   });
   const { POST } = await import("../app/api/recheck/route.ts");
   let calls = 0;

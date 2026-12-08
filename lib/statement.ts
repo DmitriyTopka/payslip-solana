@@ -128,7 +128,10 @@ export function signMessage(c: Canon, hash: string): string {
 
 export function verifySignature(message: string, signatureB58: string, walletB58: string): boolean {
   try {
-    return ed25519.verify(bs58.decode(signatureB58), new TextEncoder().encode(message), bs58.decode(walletB58));
+    const pk = bs58.decode(walletB58);
+    // Strict RFC 8032 check: a small-order key (32 zero bytes and a few others) would accept a forged signature.
+    if (ed25519.Point.fromBytes(pk).isSmallOrder()) return false;
+    return ed25519.verify(bs58.decode(signatureB58), new TextEncoder().encode(message), pk, { zip215: false });
   } catch {
     return false;
   }
@@ -173,13 +176,16 @@ function validRow(r: unknown): r is CanonRow {
   );
 }
 
+// 2026-02-30 parses as 2 March in V8: a date is real only if it reads back the same.
+export const realDate = (d: string) => !Number.isNaN(Date.parse(d)) && new Date(d).toISOString().slice(0, 10) === d;
+
 // Throws DamagedLink unless `v` has exactly the shape of a signed statement.
 export function validateCanon(v: unknown): Canon {
   const c = v as Canon;
   const ok =
     !!c && typeof c === "object" && c.version === VERSION &&
     isStr(c.wallet, B58, 44) && c.wallet.length >= 32 &&
-    isStr(c.from, DATE, 10) && isStr(c.to, DATE, 10) && !Number.isNaN(Date.parse(c.from)) && !Number.isNaN(Date.parse(c.to)) && c.from <= c.to &&
+    isStr(c.from, DATE, 10) && isStr(c.to, DATE, 10) && realDate(c.from) && realDate(c.to) && c.from <= c.to &&
     CURRENCIES.includes(c.currency) &&
     (c.coverage === null || (!!c.coverage && tsOk(c.coverage.from) && tsOk(c.coverage.to) && isStr(c.coverage.count, INT, 6) && (c.coverage.asOf === null || tsOk(c.coverage.asOf)))) &&
     Array.isArray(c.excluded) && c.excluded.length <= 400 && c.excluded.every(validPair) &&

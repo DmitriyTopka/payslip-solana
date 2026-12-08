@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import qrcode from "qrcode-generator";
 import { useEffect, useMemo, useState } from "react";
 import { invoiceRef, invoiceUrl, MAX_INVOICE, MAX_USDC, parseAmount, taggedAmount, usdcFor, validInvoiceNumber, type InvoiceStatus } from "@/lib/invoice";
@@ -118,7 +119,8 @@ export default function Invoice() {
   return (
     <main className="mx-auto w-full max-w-4xl px-5 py-10 text-slate-800">
       <header className="mb-8 border-b border-slate-200 pb-5">
-        <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Invoice</h1>
+        <Link href="/" className="text-xs text-slate-500 underline-offset-2 hover:text-slate-800 hover:underline">Payslip: crypto income statement</Link>
+        <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">Invoice</h1>
         <p className="mt-1 text-sm text-slate-500">A Solana Pay link for a USDC payment. Your statement marks the payment with the invoice number.</p>
       </header>
 
@@ -216,6 +218,7 @@ export default function Invoice() {
           The link also asks the wallet to write a memo with the invoice number, and the last digits of the amount repeat the invoice number ({okNumber ? `0.${String(n).padStart(6, "0")}` : "a few millionths"} USDC): some wallets drop the key and keep the rest.
         </p>
         <p className="mt-2">Statements recognise invoice numbers 1 to {MAX_INVOICE} for USDC payments. Not tax advice.</p>
+        <p className="mt-2"><a href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-slate-800">Data by Coingecko API</a></p>
       </footer>
     </main>
   );

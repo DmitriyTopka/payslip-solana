@@ -123,7 +123,9 @@ export default function SignPanel({ payslip }: { payslip: Payslip }) {
           {payslip.scan.asOf != null ? "This period ends today. Payments that arrive later will be missing from what you sign, and" : "Some payments here are only a few hours old, and"} CoinGecko can still revise prices of the last few hours and today&apos;s exchange rate. Your accountant&apos;s check may then show a row or the coverage in red. For a statement that stays green, sign it once the period is over and its last payment is at least 3 hours old.
         </p>
       )}
-      {tooLong != null ? (
+      {payslip.scan.rowLimitHit ? (
+        <p className="text-amber-700">Some payments here are not priced because of the per-statement limit, so the totals are too low. Narrow the period and sign the shorter statement.</p>
+      ) : tooLong != null ? (
         <p className="text-amber-700">This statement is too long for a link ({Math.round(tooLong / 1024)} KB, the limit is 16 KB). Narrow the period and sign the shorter statement.</p>
       ) : link ? (
         <div className="space-y-2">

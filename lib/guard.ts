@@ -1,6 +1,7 @@
 // Limits shared by the statement and the recheck API: requests per IP and minute, statements
 // per IP, and statements built at once across all clients. In memory, per server instance.
 import { BudgetError } from "./budget";
+import { realDate } from "./statement";
 import { HttpError, maskKey } from "./http";
 import { jobId, jobIds, MAX_PER_CLIENT, statementsOf } from "./jobs";
 
@@ -84,7 +85,7 @@ export function admit(ip: string, statement: string, rateMessage: string): Respo
 
 // Period check shared by the statement and the recheck API. Returns an error text or null.
 export function periodError(from: string, to: string, today = new Date().toISOString().slice(0, 10)): string | null {
-  if (!DATE.test(from) || !DATE.test(to) || Number.isNaN(Date.parse(from)) || Number.isNaN(Date.parse(to))) return "Dates must look like 2026-11-30.";
+  if (!DATE.test(from) || !DATE.test(to) || !realDate(from) || !realDate(to)) return "Dates must look like 2026-11-30.";
   if (from > to) return "The start date is after the end date.";
   if (to > today) return "The end date is in the future.";
   if ((Date.parse(to) - Date.parse(from)) / 86400_000 > 366) return "Pick a period of one year or less.";
