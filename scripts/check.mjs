@@ -797,6 +797,7 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.ok(sByAmount.r.notes[0].startsWith("found without the reference key"), sByAmount.r.notes.join("; "));
     assert.equal(sByAmountOther.r.status, "none"); // the digits name invoice 7, not 8
     assert.equal(sByAmountOther.r.complete, true);
+    assert.equal(sByAmountShort.r.complete, false); // junk after the payment could hide it: never a plain "Not paid yet"
     assert.ok(sByAmountShort.r.notes.includes("only the newest 1 USDC payments were looked at for a payment without the reference key"), sByAmountShort.r.notes.join("; "));
   });
   test("invoice status: a search stopped by the page limit or the call budget says 'not checked fully'", () => {

@@ -196,7 +196,7 @@ export default function Invoice() {
                   <a className="underline underline-offset-2" href={`https://solscan.io/tx/${status.signature}`} target="_blank" rel="noreferrer">tx</a>
                 </p>
               )}
-              {status?.status === "none" && <p className="w-full rounded-lg bg-slate-100 px-3 py-2 text-sm text-slate-700">{status.complete ? "Not paid yet" : "Not checked fully. No payment found so far, try again in a minute."}</p>}
+              {status?.status === "none" && <p className="w-full rounded-lg bg-slate-100 px-3 py-2 text-sm text-slate-700">{status.complete ? "Not paid yet" : "Not checked fully: no payment found in what was looked at. The notes below say why."}</p>}
               {status && status.notes.length > 0 && (
                 <ul className="w-full list-disc pl-5 text-xs text-slate-500">
                   {status.notes.map((t) => <li key={t}>{t}</li>)}

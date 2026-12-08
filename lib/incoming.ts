@@ -404,7 +404,8 @@ async function withAmountSearch(byRef: ParsedTx[], recipient: string, n: number,
   const more = await newestUsdcTxs(recipient, budget, lim);
   const known = new Set(byRef.map((t) => t.transaction.signatures[0]));
   const extra = more.txs.filter((t) => !known.has(t.transaction.signatures[0]) && paidForInvoice(t, recipient, n, expected) > 0);
-  const r = invoiceStatus([...byRef, ...extra], recipient, n, expected, complete && more.complete, notes);
+  // A capped window is not a full check: junk sent after the payment could push it out of view.
+  const r = invoiceStatus([...byRef, ...extra], recipient, n, expected, complete && more.complete && (!more.capped || first.status !== "none"), notes);
   if (extra.length && r.status !== "none") r.notes.unshift(AMOUNT_NOTE);
   if (more.capped && r.status !== "paid") r.notes.push(capNote(lim.reads));
   return r;
