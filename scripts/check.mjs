@@ -618,7 +618,8 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(usdcA, "441.31"); // 20000 / 45.32 = 441.306..., rounded up to the cent
     assert.equal(inv.usdcFor(100, 50), "2.00");
     assert.equal(pay.recipient, recipientA);
-    assert.deepEqual(pay.keys, ["amount", "spl-token", "reference", "label", "message"]);
+    assert.deepEqual(pay.keys, ["amount", "spl-token", "reference", "label", "message", "memo"]);
+    assert.equal(pay.get("memo"), `Invoice 7 ref ${refA7.slice(0, 8)}`);
     assert.equal(pay.get("amount"), "441.31");
     assert.match(pay.get("amount"), /^\d+(\.\d+)?$/); // no exponent, no trailing dot
     assert.equal(inv.payAmount("2.00"), "2");
@@ -627,8 +628,8 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(pay.get("reference"), refA7);
     assert.equal(pay.get("label"), "Payslip");
     assert.equal(pay.get("message"), "Invoice 7");
-    assert.ok(pay.raw.endsWith("&label=Payslip&message=Invoice%207"), pay.raw);
-    assert.equal(inv.solanaPayUrl({ recipient: recipientA, amount: "1", reference: refA7, label: "A & B", message: "n°7/8" }).split("label=")[1], "A%20%26%20B&message=n%C2%B07%2F8");
+    assert.ok(pay.raw.endsWith(`&label=Payslip&message=Invoice%207&memo=Invoice%207%20ref%20${refA7.slice(0, 8)}`), pay.raw);
+    assert.equal(inv.solanaPayUrl({ recipient: recipientA, amount: "1", reference: refA7, label: "A & B", message: "n°7/8" }).split("label=")[1], "A%20%26%20B&message=n%C2%B07%2F8&memo=n%C2%B07%2F8");
   });
   test("invoice amount: comma is the decimal separator, spaces split thousands, a ceiling on both sides, never an exponent", () => {
     assert.equal(inv.parseAmount("1500,50"), 1500.5);
@@ -666,6 +667,47 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(plainSp.rows[0].senderLabel, ""); // no invented sender label
     assert.equal("invoice" in st.canonical(plainSp).rows[0], false); // older links keep their hash
   });
+  // A wallet that drops the reference (Phantom, 08.12.2026) still pays the tagged amount.
+  const tagTx = (amountUnits) => {
+    const t = JSON.parse(JSON.stringify(invTx).replaceAll(invSig, `tag${amountUnits}`.padEnd(88, "T")));
+    const keys = t.transaction.message.accountKeys.map((k) => (typeof k === "string" ? k : k.pubkey));
+    t.transaction.message.accountKeys = t.transaction.message.accountKeys.filter((k) => (typeof k === "string" ? k : k.pubkey) !== inv.invoiceRef(recipientA, 7));
+    const delta = BigInt(amountUnits) - 40_000_000n;
+    for (const b of t.meta.postTokenBalances) if (b.owner === recipientA && b.mint === fx.usdc) {
+      b.uiTokenAmount.amount = String(BigInt(b.uiTokenAmount.amount) + delta);
+      b.uiTokenAmount.uiAmount = Number(b.uiTokenAmount.amount) / 1e6;
+      b.uiTokenAmount.uiAmountString = String(b.uiTokenAmount.uiAmount);
+    }
+    return { t, keys };
+  };
+  const withMemo = (t, text) => {
+    const c = JSON.parse(JSON.stringify(t));
+    c.transaction.message.instructions = [...(c.transaction.message.instructions ?? []), { program: "spl-memo", programId: "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr", parsed: text }];
+    return c;
+  };
+  test("invoice number in the amount and the memo: the statement trusts a reference or a memo, never digits alone", () => {
+    assert.equal(inv.taggedAmount("1.34", 7), "1.340007");
+    assert.equal(inv.taggedAmount("441.31", 500), "441.310500");
+    assert.equal(inv.invoiceTag(1.340007), 7);
+    assert.equal(inv.invoiceTag(441.3105), 500);
+    assert.equal(inv.invoiceTag(1.34), null);
+    assert.equal(inv.invoiceTag(1.340501), null); // above the last invoice number
+    assert.equal(inv.invoiceTag(0.000001), null); // address-poisoning dust is not an invoice
+    const tagged = tagTx(40_000_007).t;
+    assert.deepEqual(inv.invoiceNumbers(tagged, recipientA), []); // digits alone label nothing
+    assert.equal(inv.invoiceOf(tagged, recipientA, fx.usdc), null);
+    assert.deepEqual(inv.invoiceNumbers(withMemo(tagged, inv.invoiceMemo(recipientA, 7)), recipientA), [7]);
+    assert.deepEqual(inv.invoiceNumbers(withMemo(tagged, "Invoice 7"), recipientA), []); // another service's memo
+    assert.deepEqual(inv.invoiceNumbers(withMemo(tagged, inv.invoiceMemo(W, 7)), recipientA), []); // another wallet's invoice 7
+    assert.deepEqual(inv.invoiceNumbers(withMemo(tagged, "invoice 7 please"), recipientA), []);
+    assert.deepEqual(inv.invoiceNumbers(withMemo(invTx, "Invoice 9"), recipientA), [7]); // the reference decides when present
+    // The invoice check counts a payment of exactly the amount asked, with no reference or memo.
+    assert.equal(inv.paidForInvoice(tagged, recipientA, 7), 0);
+    assert.equal(inv.paidForInvoice(tagged, recipientA, 7, 40.000007), 40.000007);
+    assert.equal(inv.paidForInvoice(tagged, recipientA, 7, 41.000007), 0); // another amount
+    assert.equal(inv.paidForInvoice(tagged, recipientA, 8, 40.000007), 0); // the digits name invoice 7
+    assert.equal(inv.invoiceStatus([tagged], recipientA, 7, 40.000007).status, "paid");
+  });
   // Recheck: the reference of the claimed invoice number is derived again and looked for.
   const invC = JSON.parse(JSON.stringify(c));
   invC.rows[0].signature = invSig;
@@ -696,27 +738,27 @@ test("request budget: child calls count against the parent, abort stops work", (
   // recipient's USDC account, and only transactions in both lists are read.
   const ataA = "UsdcAtaOfRecipientAAAAAAAAAAAAAAAAAAAAAAAAA";
   const junk = (i) => ({ signature: `junk${i}`.padEnd(88, "J"), blockTime: T + 100 - i, err: null });
-  const statusNet = (refSigs, { reads }) => async (url, init) => {
+  const statusNet = (refSigs, { reads, tx }) => async (url, init) => {
     const { method, params } = init?.body ? JSON.parse(init.body) : {};
     const sigJson = (list) => json({ result: list });
     if (method === "getTokenAccountsByOwner") return json({ result: { value: params[1]?.mint === fx.usdc ? [{ pubkey: ataA }] : [] } });
     if (method === "getSignaturesForAddress") {
-      const list = params[0] === ataA ? [{ signature: invSig, blockTime: T, err: null }, { signature: "older".padEnd(88, "O"), blockTime: T - 5000, err: null }] : refSigs(params[0]);
+      const list = params[0] === ataA ? [{ signature: tx ? tx.transaction.signatures[0] : invSig, blockTime: T, err: null }, { signature: "older".padEnd(88, "O"), blockTime: T - 5000, err: null }] : refSigs(params[0]);
       const from = params[1].before ? list.findIndex((s) => s.signature === params[1].before) + 1 : 0;
       return sigJson(list.slice(from, from + params[1].limit));
     }
     if (method === "getTransaction") {
       reads.push(params[0]);
-      return json({ result: params[0] === invSig ? { ...invTx, blockTime: T } : null });
+      return json({ result: tx && params[0] === tx.transaction.signatures[0] ? { ...tx, blockTime: T } : params[0] === invSig ? { ...invTx, blockTime: T } : null });
     }
     return invNet(url, init);
   };
   const flood = Array.from({ length: 25 }, (_, i) => junk(i));
   const ref7 = (addr) => (addr === refA7 ? [...flood.slice(0, 12), { signature: invSig, blockTime: T, err: null }, ...flood.slice(12)] : []);
   const small = { page: 5, refPages: 10, accountPages: 3, reads: 10, junkReads: 60, wave: 4 };
-  const statusOn = async (refSigs, n, expected, lim = small, budget = new Budget(200, 20_000)) => {
+  const statusOn = async (refSigs, n, expected, lim = small, budget = new Budget(200, 20_000), tx) => {
     const reads = [];
-    globalThis.fetch = statusNet(refSigs, { reads });
+    globalThis.fetch = statusNet(refSigs, { reads, tx });
     try {
       return { r: await checkInvoice(recipientA, n, expected, budget, lim), reads };
     } finally {
@@ -744,6 +786,18 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(inv.invoiceStatus([invTx, invTx2], recipientA, 7, 80).status, "paid"); // two payments add up
     assert.equal(inv.invoiceStatus([invTx, invTx], recipientA, 7, 80).status, "less"); // the same one is counted once
     assert.equal(inv.invoiceStatus([], recipientA, 7, 1).status, "none");
+  });
+  // Its own page size: the RPC cache must not hand back the account list of an earlier check.
+  const sByAmount = await statusOn(() => [], 7, 40.000007, { ...small, page: 6, reads: 11 }, undefined, tagTx(40_000_007).t);
+  const sByAmountOther = await statusOn(() => [], 8, 40.000008, { ...small, page: 6, reads: 11 }, undefined, tagTx(40_000_007).t);
+  const sByAmountShort = await statusOn(() => [], 9, 40.000009, { ...small, page: 7, reads: 1 }, undefined, tagTx(40_000_007).t);
+  test("invoice status: with no transaction on the reference, the newest USDC payments are read and the tagged amount is found", () => {
+    assert.equal(sByAmount.r.status, "paid");
+    assert.equal(sByAmount.r.amount, 40.000007);
+    assert.ok(sByAmount.r.notes[0].startsWith("found without the reference key"), sByAmount.r.notes.join("; "));
+    assert.equal(sByAmountOther.r.status, "none"); // the digits name invoice 7, not 8
+    assert.equal(sByAmountOther.r.complete, true);
+    assert.ok(sByAmountShort.r.notes.includes("only the newest 1 USDC payments were looked at for a payment without the reference key"), sByAmountShort.r.notes.join("; "));
   });
   test("invoice status: a search stopped by the page limit or the call budget says 'not checked fully'", () => {
     assert.equal(sCut.r.complete, false);

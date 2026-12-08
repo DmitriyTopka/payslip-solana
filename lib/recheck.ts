@@ -7,7 +7,7 @@ import { dateOf, kyivDateOf, marketRate, nbuRate } from "./fiat";
 import { isTransient } from "./http";
 import { incomingFromTx } from "./incomeRule";
 import { fetchIncoming, readTransaction, RpcError } from "./incoming";
-import { invoicesIn } from "./invoice";
+import { invoiceNumbers } from "./invoice";
 import { maxCalls, REQUEST_DEADLINE_MS } from "./payslip";
 import { poolHistory, priceFromSeries, priceUsdAt, stableSeries, tokenMeta, type Series, type TokenInfo } from "./price";
 import { realisableUsd } from "./realisable";
@@ -66,8 +66,8 @@ export async function recheck(c: Canon, signal?: AbortSignal, client = "local"):
       }
       row.found = true;
       row.ts = tx.blockTime ?? null;
-      // The invoice references are hashed again from the wallet and looked up among the keys.
-      row.invoices = invoicesIn(tx, c.wallet);
+      // The invoice references are hashed again from the wallet and looked up among the keys; with none, the memo "Invoice n".
+      row.invoices = invoiceNumbers(tx, c.wallet);
       const ts = row.ts ?? Number(r.ts ?? 0);
       const mine = incomingFromTx(tx, c.wallet).filter((t) => t.mint === r.mint);
       row.amount = mine.reduce((s, t) => s + t.amount, 0);

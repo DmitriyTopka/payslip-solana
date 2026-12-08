@@ -44,6 +44,52 @@ export function invoicesIn(tx: ParsedTx, wallet: string): number[] {
   return [...out].sort((a, b) => a - b);
 }
 
+// Some wallets drop the reference key of a Solana Pay link and keep the rest (Phantom on
+// 08.12.2026). Two more traces cover that:
+// - the memo "Invoice n ref <start of the reference>", which the link asks the wallet to write on chain. A statement reads it
+//   when the transaction has no reference of the wallet.
+// - the amount: the page asks for the cents plus n millionths of a USDC (invoice 7 of 1.34 USDC
+//   asks 1.340007). Only the invoice check uses it, and only for a payment of exactly the amount
+//   asked: many ordinary amounts end in such digits, so a statement never labels a row by them.
+export const TAG_UNITS = 10_000; // below a cent, in USDC base units
+export function taggedAmount(cents: string | number, n: number): string {
+  const units = Math.round(Number(cents) * 10 ** USDC_DP) + n;
+  return (units / 10 ** USDC_DP).toFixed(USDC_DP);
+}
+// Invoice number in an amount asked by the page: at least a cent, last digits 1..MAX_INVOICE.
+export function invoiceTag(amount: number): number | null {
+  const units = Math.round(amount * 10 ** USDC_DP);
+  const tail = units % TAG_UNITS;
+  return units >= TAG_UNITS && tail >= 1 && tail <= MAX_INVOICE ? tail : null;
+}
+
+// "Invoice 7 ref GAKKGctX": the number and the start of this wallet's reference, so another
+// service's "Invoice 7" memo does not count.
+export const invoiceMemo = (recipient: string, n: number) => `Invoice ${n} ref ${invoiceRef(recipient, n).slice(0, 8)}`;
+const MEMO_RE = /^Invoice ([1-9]\d{0,2}) ref ([1-9A-HJ-NP-Za-km-z]{8})$/;
+const memoTexts = (tx: ParsedTx) =>
+  [...(tx.transaction.message.instructions ?? []), ...(tx.meta?.innerInstructions ?? []).flatMap((i) => i.instructions)]
+    .filter((ix) => ix.program === "spl-memo" && typeof ix.parsed === "string")
+    .map((ix) => (ix.parsed as string).trim());
+
+// Invoice numbers named by a memo of a transaction that pays `wallet` USDC.
+export function invoicesByMemo(tx: ParsedTx, wallet: string): number[] {
+  if (!incomingFromTx(tx, wallet).some((t) => t.mint === USDC_MINT)) return [];
+  const out = new Set<number>();
+  for (const m of memoTexts(tx)) {
+    const hit = MEMO_RE.exec(m);
+    const n = Number(hit?.[1]);
+    if (hit && validInvoiceNumber(n) && invoiceRef(wallet, n).startsWith(hit[2])) out.add(n);
+  }
+  return [...out].sort((a, b) => a - b);
+}
+
+// The reference keys decide when there are any; the memo only when the wallet left them out.
+export function invoiceNumbers(tx: ParsedTx, wallet: string): number[] {
+  const byRef = invoicesIn(tx, wallet);
+  return byRef.length ? byRef : invoicesByMemo(tx, wallet);
+}
+
 // A transaction counts for an invoice only when it refers to exactly one invoice of the wallet.
 // One that refers to several is ambiguous and counts for none of them.
 export const ambiguousText = (ns: number[]) => `ambiguous: references invoices ${ns.join(", ")}`;
@@ -51,7 +97,7 @@ export const ambiguousText = (ns: number[]) => `ambiguous: references invoices $
 // The invoice a USDC payment to `wallet` was made for, or null (none, or ambiguous).
 export function invoiceOf(tx: ParsedTx, wallet: string, mint: string): number | null {
   if (mint !== USDC_MINT) return null;
-  const ns = invoicesIn(tx, wallet);
+  const ns = invoiceNumbers(tx, wallet);
   return ns.length === 1 ? ns[0] : null;
 }
 
@@ -87,29 +133,34 @@ export function payAmount(amount: string | number): string {
   return s;
 }
 
-// Solana Pay transfer request: solana:<recipient>?amount=&spl-token=&reference=&label=&message=
-export function solanaPayUrl(o: { recipient: string; amount: string | number; reference: string; label: string; message: string }): string {
+// Solana Pay transfer request: solana:<recipient>?amount=&spl-token=&reference=&label=&message=&memo=
+// The memo repeats the message on chain, a second trace for wallets that drop the reference.
+export function solanaPayUrl(o: { recipient: string; amount: string | number; reference: string; label: string; message: string; memo?: string }): string {
   const q = [
     `amount=${payAmount(o.amount)}`,
     `spl-token=${USDC_MINT}`,
     `reference=${o.reference}`,
     `label=${encodeURIComponent(o.label)}`,
     `message=${encodeURIComponent(o.message)}`,
+    `memo=${encodeURIComponent(o.memo ?? o.message)}`,
   ];
   return `solana:${o.recipient}?${q.join("&")}`;
 }
 
 export const invoiceUrl = (recipient: string, n: number, amount: string | number) =>
-  solanaPayUrl({ recipient, amount, reference: invoiceRef(recipient, n), label: "Payslip", message: `Invoice ${n}` });
+  solanaPayUrl({ recipient, amount, reference: invoiceRef(recipient, n), label: "Payslip", message: `Invoice ${n}`, memo: invoiceMemo(recipient, n) });
 
 // USDC this transaction pays `recipient` for invoice n: 0 unless invoice n is the only invoice of
 // the recipient it refers to.
-export function paidForInvoice(tx: ParsedTx, recipient: string, n: number): number {
-  const ns = invoicesIn(tx, recipient);
-  if (ns.length !== 1 || ns[0] !== n) return 0;
-  return incomingFromTx(tx, recipient)
-    .filter((t) => t.mint === USDC_MINT)
-    .reduce((s, t) => s + t.amount, 0);
+// With `expected` (the amount the page asked, carrying n in its last digits), a transaction that
+// names no invoice of the recipient counts when it pays exactly that amount.
+export function paidForInvoice(tx: ParsedTx, recipient: string, n: number, expected?: number): number {
+  const ns = invoiceNumbers(tx, recipient);
+  const usdc = incomingFromTx(tx, recipient).filter((t) => t.mint === USDC_MINT);
+  if (ns.length === 1 && ns[0] === n) return usdc.reduce((s, t) => s + t.amount, 0);
+  if (ns.length || expected == null || invoiceTag(expected) !== n) return 0;
+  const want = Math.round(expected * 10 ** USDC_DP);
+  return usdc.some((t) => Math.round(t.amount * 10 ** USDC_DP) === want) ? expected : 0;
 }
 
 // `notes`: transactions that were left out (ambiguous), and a search that could not finish
@@ -129,9 +180,9 @@ export function invoiceStatus(txs: ParsedTx[], recipient: string, n: number, exp
   for (const tx of txs) {
     if (!tx.meta || tx.meta.err || seen.has(tx.transaction.signatures[0])) continue;
     seen.add(tx.transaction.signatures[0]);
-    const ns = invoicesIn(tx, recipient);
+    const ns = invoiceNumbers(tx, recipient);
     if (ns.length > 1 && ns.includes(n)) notes.push(`${tx.transaction.signatures[0].slice(0, 8)}... left out, ${ambiguousText(ns)}`);
-    const paid = paidForInvoice(tx, recipient, n);
+    const paid = paidForInvoice(tx, recipient, n, expected);
     if (!(paid > 0)) continue;
     units += Math.round(paid * 10 ** USDC_DP);
     const time = tx.blockTime ?? 0;

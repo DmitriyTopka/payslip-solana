@@ -2,7 +2,7 @@
 
 import qrcode from "qrcode-generator";
 import { useEffect, useMemo, useState } from "react";
-import { invoiceRef, invoiceUrl, MAX_INVOICE, MAX_USDC, parseAmount, usdcFor, validInvoiceNumber, type InvoiceStatus } from "@/lib/invoice";
+import { invoiceRef, invoiceUrl, MAX_INVOICE, MAX_USDC, parseAmount, taggedAmount, usdcFor, validInvoiceNumber, type InvoiceStatus } from "@/lib/invoice";
 import { CURRENCIES, type Currency } from "@/lib/types";
 
 const ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -77,8 +77,10 @@ export default function Invoice() {
   const okRecipient = ADDRESS.test(recipient.trim());
   const okNumber = validInvoiceNumber(n);
   const rawUsdc = quote && fiatAmount > 0 ? usdcFor(fiatAmount, quote.price) : null;
-  const tooBig = rawUsdc != null && Number(rawUsdc) > MAX_USDC;
-  const usdcAmount = tooBig ? null : rawUsdc;
+  // The last digits carry the invoice number, so a wallet that drops the reference still pays a findable amount.
+  const tagged = rawUsdc && okNumber ? taggedAmount(rawUsdc, n) : null;
+  const tooBig = rawUsdc != null && Number(tagged ?? rawUsdc) > MAX_USDC;
+  const usdcAmount = tooBig ? null : tagged;
   const badAmount = amount.trim() !== "" && !(fiatAmount > 0);
   const link = okRecipient && okNumber && usdcAmount ? invoiceUrl(recipient.trim(), n, usdcAmount) : null;
 
@@ -211,6 +213,7 @@ export default function Invoice() {
         <p>
           The link adds a reference key to the payment: {okRecipient && okNumber ? <code className="break-all">{invoiceRef(recipient.trim(), n)}</code> : "a key"}, made from the wallet and the invoice number. It moves no money and signs nothing.
           A transaction that carries it refers to this invoice. That does not show who paid: anyone with the link can pay it.
+          The link also asks the wallet to write a memo with the invoice number, and the last digits of the amount repeat the invoice number ({okNumber ? `0.${String(n).padStart(6, "0")}` : "a few millionths"} USDC): some wallets drop the key and keep the rest.
         </p>
         <p className="mt-2">Statements recognise invoice numbers 1 to {MAX_INVOICE} for USDC payments. Not tax advice.</p>
       </footer>

@@ -38,7 +38,7 @@ const STATE = {
 const when = (ts: string) => new Date(Number(ts) * 1000).toISOString().slice(0, 16).replace("T", " ");
 
 
-const INVOICE_HELP = "The transaction carries the reference key of this invoice, derived from the wallet and the invoice number. The recheck derives it again and looks for it. It shows which invoice the payment refers to, not who paid.";
+const INVOICE_HELP = "The transaction carries the reference key of this invoice, derived from the wallet and the invoice number. The recheck derives it again and looks for it; when the wallet left the key out, it reads the memo 'Invoice n'. It shows which invoice the payment refers to, not who paid.";
 export default function Verify() {
   const [payload, setPayload] = useState<LinkPayload | null>(null);
   const [edited, setEdited] = useState<{ c: Canon; row: number } | null>(null);
