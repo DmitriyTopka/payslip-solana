@@ -11,6 +11,7 @@ import { fetchIncoming } from "./incoming";
 import { statementKey } from "./jobs";
 import { poolHistory, priceFromSeries, priceUsdAt, stableSeries, tokenMeta, type Series, type TokenInfo } from "./price";
 import { realisableUsd } from "./realisable";
+import { NOW_ENDPOINT, nowPricesUsd } from "./now";
 import { kopek } from "./statement";
 import { EMPTY_POOL_USD, exclusionReason, lastTradeNote, noPoolReason, rowWarnings, type PoolHistory } from "./spam";
 import { SERIES_COINS, isSeriesPriced } from "./stables";
@@ -59,7 +60,7 @@ function emptyRow(t: IncomingTransfer): PayslipRow {
     signature: t.signature, time: t.time, mint: t.mint, symbol: t.mint.slice(0, 4) + "...", amount: t.amount,
     sender: t.sender, senderLabel: t.invoice ? `For invoice ${t.invoice}` : t.invoiceRefs ? ambiguousText(t.invoiceRefs) : "", invoice: t.invoice ? String(t.invoice) : null,
     price: { status: "not_priced" }, valueUsd: null, valueFiatMarket: null, valueFiatNbu: null,
-    realisableFiat: null, realisableNote: null, note: null, listed: true, fxMarket: null, fxNbu: null, status: "not_priced", reason: null,
+    realisableFiat: null, realisableNote: null, nowFiat: null, note: null, listed: true, fxMarket: null, fxNbu: null, status: "not_priced", reason: null,
   };
 }
 
@@ -239,9 +240,28 @@ export async function buildPayslip(address: string, from: string, to: string, cu
       }
     });
 
-    // 7. Totals: the sum of the row values as shown, each rounded to the kopek, so a total
-    // always equals the sum of its rows and repeated runs compare exactly.
+    // 7. Worth today, next to the value at payment time. Optional: any failure here only hides it.
     const ok = rows.filter((r) => r.status === "ok");
+    let now: Payslip["totals"]["now"] = null;
+    if (ok.length) {
+      try {
+        const [usd, fx] = await Promise.all([nowPricesUsd(ok.map((r) => r.mint), budget), marketRate(currency, new Date().toISOString().slice(0, 10), budget)]);
+        if (fx && usd.size) {
+          for (const r of ok) {
+            const p = usd.get(r.mint);
+            r.nowFiat = p != null ? r.amount * p * fx.rate : null;
+          }
+          const priced = ok.filter((r) => r.nowFiat != null);
+          now = { value: kopek(priced.reduce((s, r) => s + kopek(r.nowFiat ?? 0), 0)), at: new Date().toISOString(), complete: priced.length === ok.length && !scan.truncated };
+          endpoints.add(NOW_ENDPOINT);
+        }
+      } catch {
+        now = null;
+      }
+    }
+
+    // 8. Totals: the sum of the row values as shown, each rounded to the kopek, so a total
+    // always equals the sum of its rows and repeated runs compare exactly.
     const notPriced = rows.filter((r) => r.status === "not_priced").length;
     const sum = (f: (r: PayslipRow) => number | null) => kopek(ok.reduce((s, r) => s + kopek(f(r) ?? 0), 0));
     const cut = scan.truncated;
@@ -258,6 +278,7 @@ export async function buildPayslip(address: string, from: string, to: string, cu
         nbuIncomplete: currency === "UAH" && (cut || notPriced > 0 || ok.some((r) => r.valueFiatNbu == null)),
         realisable: sum((r) => r.realisableFiat),
         realisableIncomplete: cut || notPriced > 0 || ok.some((r) => r.realisableFiat == null),
+        now,
         counts: { ok: ok.length, not_priced: notPriced, excluded: rows.filter((r) => r.status === "excluded").length },
       },
       scan: { signaturesScanned: scan.signaturesScanned, truncated: cut, narrow: scan.narrow, unreached: scan.unreached, rowLimitHit, reasons: scan.reasons, coverage: scan.coverage, asOf: scan.asOf },

@@ -55,6 +55,7 @@ export type PayslipRow = {
   valueFiatNbu: number | null; // UAH only
   realisableFiat: number | null;
   realisableNote: string | null;
+  nowFiat: number | null; // what the same amount is worth today (market rate), not signed
   note: string | null; // e.g. "Pool is empty today, price from its history"
   listed: boolean; // has a CoinGecko coin id
   fxMarket: FxRate | null;
@@ -87,6 +88,7 @@ export type Payslip = {
     nbuIncomplete: boolean; // some rows had no NBU rate, total is not the full sum
     realisable: number;
     realisableIncomplete: boolean; // some rows have no realisable estimate
+    now: { value: number; at: string; complete: boolean } | null; // worth today, not signed
     counts: { ok: number; not_priced: number; excluded: number };
   };
   scan: {

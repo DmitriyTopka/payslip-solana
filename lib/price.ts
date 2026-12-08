@@ -121,7 +121,7 @@ export function poolsAt(pools: GtPool[], ts: number): GtPool[] {
   const lastOf = (p: GtPool) => lastTrade([p]);
   const alive = (p: GtPool) => {
     const t = lastOf(p);
-    return t == null || t >= ts - 3600;
+    return t == null || t >= ts - 3600 - 60; // same 60 min window as checkGap, which rounds
   };
   return [...pools.filter(alive), ...pools.filter((p) => !alive(p))];
 }

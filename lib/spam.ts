@@ -52,7 +52,7 @@ export function lastTradeNote(lastTradeTs: number | null, at: number, what: "pay
   const date = new Date(lastTradeTs * 1000).toISOString().slice(0, 10);
   const days = Math.floor((at - lastTradeTs) / 86400);
   return what === "payment"
-    ? `Its last trade anywhere was on ${date}, ${days} days before the payment (CoinGecko onchain data)`
+    ? `Its last trade in any of its listed pools was on ${date}, ${days} days before the payment (CoinGecko onchain data)`
     : `No trades since ${date}: the token is dead today, its price comes from the pool's history`;
 }
 

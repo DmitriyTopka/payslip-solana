@@ -1565,7 +1565,7 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(lastTrade([pool("none", 1, null)]), null);
   });
   test("a dead token's row names its last trade; a token that trades gets no note", () => {
-    assert.match(lastTradeNote(1748719469, 1748719469 + 30 * 86400, "payment"), /last trade anywhere was on 2025-05-31, 30 days before the payment/);
+    assert.match(lastTradeNote(1748719469, 1748719469 + 30 * 86400, "payment"), /last trade in any of its listed pools was on 2025-05-31, 30 days before the payment/);
     assert.equal(lastTradeNote(1748719469, 1748719469 + 3 * 86400, "payment"), null);
     assert.match(lastTradeNote(1748719469, 1765000000, "today"), /No trades since 2025-05-31/);
     assert.equal(lastTradeNote(null, 1765000000, "today"), null);

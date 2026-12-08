@@ -119,6 +119,7 @@ function Row({ r, currency }: { r: PayslipRow; currency: Currency }) {
       </td>
       <td className="py-3 pr-4 text-right font-medium tabular-nums text-slate-900">
         {money(r.valueFiatMarket, currency)}
+        {r.status === "ok" && r.nowFiat != null && <NowLine then={r.valueFiatMarket} now={r.nowFiat} currency={currency} />}
       </td>
       {currency === "UAH" && <td className="py-3 pr-4 text-right tabular-nums text-slate-700">{money(r.valueFiatNbu, currency)}</td>}
       <td className="py-3 text-right tabular-nums text-slate-700">
@@ -147,6 +148,7 @@ function RowCard({ r, currency }: { r: PayslipRow; currency: Currency }) {
           ) : (
             <>
               <div className="font-semibold tabular-nums text-slate-900">{money(r.valueFiatMarket, currency)}</div>
+              {r.status === "ok" && r.nowFiat != null && <NowLine then={r.valueFiatMarket} now={r.nowFiat} currency={currency} />}
               {currency === "UAH" && r.valueFiatNbu != null && <div className="text-xs tabular-nums text-slate-500">NBU {money(r.valueFiatNbu, currency)}</div>}
             </>
           )}
@@ -179,7 +181,7 @@ function RowCard({ r, currency }: { r: PayslipRow; currency: Currency }) {
   );
 }
 
-const HELP = {"invoice": "Invoice: the payment link of this invoice adds a reference key to the transaction, derived from your wallet and the invoice number, and asks for the memo 'Invoice n' for wallets that drop the key. The key moves no money and signs nothing. Finding it here means the payment refers to this invoice, not that the invoice is paid in full: the amount asked is not on chain, so check it on the invoice page. It does not show who paid: anyone can pay with the link.", "realisable": "If sold: roughly what you could have sold this for. Tokens listed on CoinGecko count at market value. Other tokens count at no more than 2% of what their pool traded in the day before the payment.", "nbu": "NBU rate: the official US dollar rate of the National Bank of Ukraine for the payment day (Kyiv date).", "pool": "Pool: a place on a Solana exchange where this token trades. Small tokens are priced from the last trade in their main pool.", "excluded": "Left out: tiny amounts under one cent and tokens that look like spam (not listed on CoinGecko and barely traded). They are not counted in totals.", "market": "Market value: the token price near the payment time, converted with the CoinGecko market rate of the US dollar for that day."} as const;
+const HELP = {"invoice": "Invoice: the payment link of this invoice adds a reference key to the transaction, derived from your wallet and the invoice number, and asks for the memo 'Invoice n' for wallets that drop the key. The key moves no money and signs nothing. Finding it here means the payment refers to this invoice, not that the invoice is paid in full: the amount asked is not on chain, so check it on the invoice page. It does not show who paid: anyone can pay with the link.", "realisable": "If sold: roughly what you could have sold this for. Tokens listed on CoinGecko count at market value. Other tokens count at no more than 2% of what their pool traded in the day before the payment.", "nbu": "NBU rate: the official US dollar rate of the National Bank of Ukraine for the payment day (Kyiv date).", "pool": "Pool: a place on a Solana exchange where this token trades. Small tokens are priced from the last trade in their main pool.", "excluded": "Left out: tiny amounts under one cent and tokens that look like spam (not listed on CoinGecko and barely traded). They are not counted in totals.", "now": "Worth today: the same amount of each token at its CoinGecko price right now (for a token nobody trades any more, its last trade), converted at today's market rate. It shows what holding the payment did since; it is not income and not part of the signed statement.", "market": "Market value: the token price near the payment time, converted with the CoinGecko market rate of the US dollar for that day."} as const;
 
 // Small "?" that opens a plain-language note on tap, click or keyboard (a title tooltip never shows on a phone).
 // On a phone the note sits at the bottom of the screen, so it never runs off the edge. A tap outside or
@@ -444,7 +446,7 @@ export default function Statement({ demo }: { demo?: Demo | null }) {
             {data.scan.asOf != null && <> Period ends today: as of {hhmm(data.scan.asOf)} UTC, newer payments appear after about 10 minutes.</>}
             {data.scan.reasons.length > 0 && <> {data.scan.reasons.join(". ")}.</>}
           </p>
-          <div className={`mb-6 grid gap-3 ${data.totals.nbu != null ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
+          <div className={`mb-6 grid gap-3 ${(data.totals.nbu != null ? 3 : 2) + (data.totals.now ? 1 : 0) === 4 ? "sm:grid-cols-2 lg:grid-cols-4" : (data.totals.nbu != null || data.totals.now) ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
             <Total label="Total at market rate" help="market" value={money(data.totals.market, cur)} hint={[
                 `${data.totals.counts.ok} payments, CoinGecko USD to ${cur}.`,
                 data.totals.marketIncomplete ? `Incomplete: ${[data.scan.truncated ? "not every transaction of the period is covered" : "", data.totals.counts.not_priced ? `${data.totals.counts.not_priced} payments could not be priced` : ""].filter(Boolean).join(", ")}.` : "",
@@ -455,6 +457,9 @@ export default function Statement({ demo }: { demo?: Demo | null }) {
               <Total label="Total at NBU rate" help="nbu" value={money(data.totals.nbu, cur)} hint={data.totals.nbuIncomplete ? `Incomplete: ${incompleteWhy(data, "no NBU rate for its day", data.rows.filter((r) => r.status === "ok" && r.valueFiatNbu == null).length)}` : "Official rate of the National Bank of Ukraine on each day"} />
             )}
             <Total label="If sold" help="realisable" value={money(data.totals.realisable, cur)} hint={data.totals.realisableIncomplete ? `Incomplete: ${incompleteWhy(data, "no trading history", data.rows.filter((r) => r.status === "ok" && r.realisableFiat == null).length)}` : "Roughly what selling would have brought, given how much the token traded"} />
+            {data.totals.now && (
+              <Total label="Worth today" help="now" value={money(data.totals.now.value, cur)} hint={`The same tokens at today's CoinGecko price, ${data.totals.now.at.slice(0, 16).replace("T", " ")} UTC${data.totals.now.complete ? "" : ", for the tokens that have a price today"}. Not part of the signed statement.`} />
+            )}
           </div>
 
           <SignPanel payslip={data} />
@@ -538,6 +543,17 @@ export default function Statement({ demo }: { demo?: Demo | null }) {
         <footer className="mt-10 text-xs text-slate-400">Not tax advice. Building a statement is read-only and needs no wallet. Signing it afterwards is optional and free: your wallet stamps the statement like a seal, no money moves.</footer>
       )}
     </main>
+  );
+}
+
+// Today's value of the same amount, with the change since the payment.
+function NowLine({ then, now, currency }: { then: number | null; now: number; currency: string }) {
+  const pct = then ? ((now - then) / then) * 100 : null;
+  const tone = pct == null || Math.abs(pct) < 0.5 ? "text-slate-400" : pct > 0 ? "text-emerald-700" : "text-red-700";
+  return (
+    <div className={`text-[11px] font-normal ${tone}`}>
+      today {money(now, currency)}{pct != null && Math.abs(pct) >= 0.5 ? ` (${pct > 0 ? "+" : ""}${pct.toFixed(0)}%)` : ""}
+    </div>
   );
 }
 
