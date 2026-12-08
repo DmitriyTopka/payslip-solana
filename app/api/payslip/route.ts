@@ -42,7 +42,7 @@ export async function GET(req: Request) {
   try {
     // 202: not every covered transaction is priced yet; the same request continues from cache.
     // Not tied to this request's signal: others may join the run while it goes on.
-    return reply(await shared.start(key, () => buildPayslip(address, from, to, currency, undefined, ip)));
+    return reply(await shared.start(key, () => buildPayslip(address, from, to, currency, undefined, ip), to >= today ? 60_000 : undefined));
   } catch (e) {
     safeLog(e);
     if (aborted(e)) return bad("Request cancelled.", 499);

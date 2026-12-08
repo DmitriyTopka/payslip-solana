@@ -240,7 +240,7 @@ export default function Verify() {
 
           {exChecks.some((k) => !k.ok) && (
             <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
-              <div className="mb-1 font-medium">Excluded payments that do not look like spam or dust</div>
+              <div className="mb-1 font-medium">Left-out payments that do not look like spam or tiny amounts</div>
               <ul className="space-y-1 text-xs">
                 {c.excluded.map((e, i) =>
                   exChecks[i] && !exChecks[i].ok ? (

@@ -123,7 +123,7 @@ function Row({ r, currency }: { r: PayslipRow; currency: Currency }) {
       {currency === "UAH" && <td className="py-3 pr-4 text-right tabular-nums text-slate-700">{money(r.valueFiatNbu, currency)}</td>}
       <td className="py-3 text-right tabular-nums text-slate-700">
         {money(r.realisableFiat, currency)}
-        {r.status === "ok" && !r.listed && r.realisableNote && <div className="text-[11px] text-slate-400" title={r.realisableNote}>{r.realisableFiat == null ? r.realisableNote : "by pool volume that day"}</div>}
+        {r.status === "ok" && !r.listed && r.realisableNote && <div className="text-[11px] text-slate-400" title={r.realisableNote}>{r.realisableFiat == null ? r.realisableNote : "limited by that day's trading"}</div>}
       </td>
     </tr>
   );
@@ -171,7 +171,7 @@ function RowCard({ r, currency }: { r: PayslipRow; currency: Currency }) {
       <div className="mt-1 text-xs text-slate-500">
         {r.status === "not_priced" ? r.reason : <SourceText p={r.price} />}
         {r.note && <div className="mt-1 inline-block rounded bg-slate-100 px-2 py-0.5 text-slate-600">{r.note}</div>}
-        {r.status === "ok" && !r.listed && <div className="mt-1">Realisable: {money(r.realisableFiat, currency)}{r.realisableNote && r.realisableFiat == null ? `, ${r.realisableNote}` : ""}<Help k="realisable" /></div>}
+        {r.status === "ok" && !r.listed && <div className="mt-1">If sold: {money(r.realisableFiat, currency)}{r.realisableNote && r.realisableFiat == null ? `, ${r.realisableNote}` : ""}<Help k="realisable" /></div>}
         {r.fxMarket && <div className="mt-1 text-slate-400">1 USD = {r.fxMarket.rate.toFixed(4)} {currency} on {r.fxMarket.date} (CoinGecko market)</div>}
         {r.fxNbu && <div className="text-slate-400">1 USD = {r.fxNbu.rate.toFixed(4)} UAH (National Bank of Ukraine)</div>}
       </div>
@@ -179,7 +179,7 @@ function RowCard({ r, currency }: { r: PayslipRow; currency: Currency }) {
   );
 }
 
-const HELP = {"invoice": "Invoice: the payment link of this invoice adds a reference key to the transaction, derived from your wallet and the invoice number, and asks for the memo 'Invoice n' for wallets that drop the key. The key moves no money and signs nothing. Finding it here means the payment refers to this invoice, not that the invoice is paid in full: the amount asked is not on chain, so check it on the invoice page. It does not show who paid: anyone can pay with the link.", "realisable": "Realisable: roughly what you could have sold this for. Tokens listed on CoinGecko count at market value. Other tokens count at no more than 2% of what their pool traded in the day before the payment.", "nbu": "NBU rate: the official US dollar rate of the National Bank of Ukraine for the payment day (Kyiv date).", "pool": "Pool: a place on a Solana exchange where this token trades. Small tokens are priced from the last trade in their main pool.", "excluded": "Excluded: tiny amounts under one cent and tokens that look like spam (not listed on CoinGecko and barely traded). They are not counted in totals.", "market": "Market value: the token price near the payment time, converted with the CoinGecko market rate of the US dollar for that day."} as const;
+const HELP = {"invoice": "Invoice: the payment link of this invoice adds a reference key to the transaction, derived from your wallet and the invoice number, and asks for the memo 'Invoice n' for wallets that drop the key. The key moves no money and signs nothing. Finding it here means the payment refers to this invoice, not that the invoice is paid in full: the amount asked is not on chain, so check it on the invoice page. It does not show who paid: anyone can pay with the link.", "realisable": "If sold: roughly what you could have sold this for. Tokens listed on CoinGecko count at market value. Other tokens count at no more than 2% of what their pool traded in the day before the payment.", "nbu": "NBU rate: the official US dollar rate of the National Bank of Ukraine for the payment day (Kyiv date).", "pool": "Pool: a place on a Solana exchange where this token trades. Small tokens are priced from the last trade in their main pool.", "excluded": "Left out: tiny amounts under one cent and tokens that look like spam (not listed on CoinGecko and barely traded). They are not counted in totals.", "market": "Market value: the token price near the payment time, converted with the CoinGecko market rate of the US dollar for that day."} as const;
 
 // Small "?" that opens a plain-language note on tap, click or keyboard (a title tooltip never shows on a phone).
 // On a phone the note sits at the bottom of the screen, so it never runs off the edge. A tap outside or
@@ -230,7 +230,32 @@ function Attribution() {
   );
 }
 
-export type Demo = { wallet: string; from: string; to: string; currency: Currency; example: boolean };
+export type Sample = {
+  from: string; to: string; currency: Currency; count: number; market: string; nbu: string | null;
+  row: { amount: string; symbol: string; ts: string; usdPrice: string | null; pointTs: string | null; value: string | null } | null;
+};
+export type Demo = { wallet: string; from: string; to: string; currency: Currency; example: boolean; sample?: Sample | null };
+
+// What a statement looks like, from the signed example, shown before anything is pasted.
+function SampleCard({ s }: { s: Sample }) {
+  const when = new Date(Number(s.row?.ts ?? 0) * 1000).toISOString().slice(0, 16).replace("T", " ");
+  const gap = s.row?.pointTs ? Math.round(Math.abs(Number(s.row.pointTs) - Number(s.row.ts)) / 60) : null;
+  return (
+    <div className="mb-6 rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 text-sm">
+      <div className="text-xs font-medium uppercase tracking-wide text-emerald-800">What you get, from the demo wallet</div>
+      <p className="mt-1 text-base text-slate-900">
+        {s.count} payments from {s.from} to {s.to}: <span className="font-semibold">{money(Number(s.market), s.currency)}</span> at the market rate
+        {s.nbu != null && <>, <span className="font-semibold">{money(Number(s.nbu), s.currency)}</span> at the National Bank of Ukraine rate</>}.
+      </p>
+      {s.row && s.row.usdPrice && (
+        <p className="mt-1 text-slate-600">
+          One row: {Number(s.row.amount)} {s.row.symbol} on {when} UTC, USD {Number(s.row.usdPrice).toFixed(4)} from the CoinGecko price point {gap == null ? "nearest the payment" : gap < 1 ? "of that minute" : `${gap} min from the payment`}, {money(Number(s.row.value), s.currency)}. Every row links to its price source.
+        </p>
+      )}
+      <p className="mt-1 text-slate-600">Send the statement as a link: your accountant opens it, and every number is checked again against Solana and CoinGecko. Change one number and that row turns red.</p>
+    </div>
+  );
+}
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 export default function Statement({ demo }: { demo?: Demo | null }) {
@@ -341,8 +366,10 @@ export default function Statement({ demo }: { demo?: Demo | null }) {
         <Attribution />
       </header>
 
-      <form onSubmit={submit} className="grid gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:grid-cols-[1fr_auto_auto_auto_auto] sm:items-end">
-        <label className="text-sm">
+      {demo?.sample && !data && !loading && <SampleCard s={demo.sample} />}
+
+      <form onSubmit={submit} className="grid gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:grid-cols-4 sm:items-end lg:grid-cols-[1fr_auto_auto_auto_auto]">
+        <label className="text-sm sm:col-span-4 lg:col-span-1">
           <span className="mb-1 block text-slate-600">Solana wallet address</span>
           <input value={address} onChange={(e) => setAddress(e.target.value)} required placeholder="Paste the address that received the payments" className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm outline-none focus:border-slate-500" />
         </label>
@@ -363,8 +390,9 @@ export default function Statement({ demo }: { demo?: Demo | null }) {
         <button disabled={loading} className="rounded-lg bg-slate-900 px-5 py-2 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50">
           {loading ? "Building..." : "Build statement"}
         </button>
+        <p className="-mt-2 text-xs text-slate-400 sm:col-span-4 lg:col-span-5">Where to find the address: in Phantom or Solflare, tap your account name at the top, then Copy address. Reading needs no wallet connection.</p>
         {demo && (
-          <div className="flex flex-wrap items-center gap-3 text-sm sm:col-span-5">
+          <div className="flex flex-wrap items-center gap-3 text-sm sm:col-span-4 lg:col-span-5">
             <button type="button" disabled={loading} onClick={tryDemo} className="rounded-lg border border-slate-300 px-4 py-2 font-medium hover:bg-slate-50 disabled:opacity-50">
               Try a demo wallet
             </button>
@@ -396,7 +424,7 @@ export default function Statement({ demo }: { demo?: Demo | null }) {
           <p className="mb-3 text-base text-slate-900">
             {data.totals.counts.ok} {data.totals.counts.ok === 1 ? "payment" : "payments"} received, worth <span className="font-semibold">{money(data.totals.market, cur)}</span> at the market rate
             {data.totals.nbu != null && <> and <span className="font-semibold">{money(data.totals.nbu, cur)}</span> at the NBU rate</>}
-            {data.totals.counts.excluded > 0 && <>. {data.totals.counts.excluded} spam or dust {data.totals.counts.excluded === 1 ? "transfer" : "transfers"} left out</>}.
+            {data.totals.counts.excluded > 0 && <>. {data.totals.counts.excluded} spam or tiny {data.totals.counts.excluded === 1 ? "transfer" : "transfers"} left out</>}.
           </p>
           <p className={`mb-3 rounded-lg px-4 py-2 text-xs ${data.scan.truncated ? "bg-amber-50 text-amber-800" : "bg-slate-100 text-slate-600"}`}>
             {data.scan.coverage ? (
@@ -426,7 +454,7 @@ export default function Statement({ demo }: { demo?: Demo | null }) {
             {data.totals.nbu != null && (
               <Total label="Total at NBU rate" help="nbu" value={money(data.totals.nbu, cur)} hint={data.totals.nbuIncomplete ? `Incomplete: ${incompleteWhy(data, "no NBU rate for its day", data.rows.filter((r) => r.status === "ok" && r.valueFiatNbu == null).length)}` : "Official rate of the National Bank of Ukraine on each day"} />
             )}
-            <Total label="Realisable" help="realisable" value={money(data.totals.realisable, cur)} hint={data.totals.realisableIncomplete ? `Incomplete: ${incompleteWhy(data, "no trading history", data.rows.filter((r) => r.status === "ok" && r.realisableFiat == null).length)}` : "What you could get by selling, given how much the pool traded"} />
+            <Total label="If sold" help="realisable" value={money(data.totals.realisable, cur)} hint={data.totals.realisableIncomplete ? `Incomplete: ${incompleteWhy(data, "no trading history", data.rows.filter((r) => r.status === "ok" && r.realisableFiat == null).length)}` : "Roughly what selling would have brought, given how much the token traded"} />
           </div>
 
           <SignPanel payslip={data} />
@@ -453,7 +481,7 @@ export default function Statement({ demo }: { demo?: Demo | null }) {
                     <th className="py-3 pr-4 font-medium">How it was priced</th>
                     <th className="py-3 pr-4 text-right font-medium">Market value<Help k="market" align="right" /></th>
                     {cur === "UAH" && <th className="py-3 pr-4 text-right font-medium">At NBU rate<Help k="nbu" align="right" /></th>}
-                    <th className="py-3 text-right font-medium">Realisable<Help k="realisable" align="right" /></th>
+                    <th className="py-3 text-right font-medium">If sold<Help k="realisable" align="right" /></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -466,7 +494,7 @@ export default function Statement({ demo }: { demo?: Demo | null }) {
 
           {excluded.length > 0 && (
             <details className="mt-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm">
-              <summary className="cursor-pointer text-slate-600">Excluded (spam, dust): {excluded.length} {excluded.length === 1 ? "payment" : "payments"}, not counted in totals</summary>
+              <summary className="cursor-pointer text-slate-600">Left out (spam, tiny amounts): {excluded.length} {excluded.length === 1 ? "payment" : "payments"}, not counted in totals</summary>
               <p className="mt-2 text-xs text-slate-500">{HELP.excluded}</p>
               <ul className="mt-3 divide-y divide-slate-200">
                 {excluded.map((r) => (
@@ -507,7 +535,7 @@ export default function Statement({ demo }: { demo?: Demo | null }) {
       )}
 
       {!data && (
-        <footer className="mt-10 text-xs text-slate-400">Not tax advice. Building a statement is read-only and needs no wallet. Signing it afterwards is optional and sends no transaction.</footer>
+        <footer className="mt-10 text-xs text-slate-400">Not tax advice. Building a statement is read-only and needs no wallet. Signing it afterwards is optional and free: your wallet stamps the statement like a seal, no money moves.</footer>
       )}
     </main>
   );

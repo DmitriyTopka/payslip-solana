@@ -53,7 +53,7 @@ export async function POST(req: Request) {
   if (release instanceof Response) return release;
   try {
     // Not tied to this request's signal: others may join the run while it goes on.
-    return reply(await shared.start(key, () => recheck(c, undefined, ip)));
+    return reply(await shared.start(key, () => recheck(c, undefined, ip), c.to >= new Date().toISOString().slice(0, 10) ? 60_000 : undefined));
   } catch (e) {
     safeLog(e);
     if (aborted(e)) return bad("Request cancelled.", 499);
