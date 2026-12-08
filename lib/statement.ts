@@ -467,7 +467,7 @@ export type CoverageCheck = { ok: boolean; partial?: boolean; text: string; miss
 // row or one of the excluded payments, and the transaction count must be the same.
 export function checkCoverage(c: Canon, cov: FreshCoverage, signed = true): CoverageCheck {
   const count = Number(c.coverage?.count ?? 0);
-  if (!signed) return { ok: false, missing: [], text: "not checked: the signature does not match" };
+  if (!signed) return { ok: false, missing: [], text: "not checked, because the signature does not match" };
   if (!cov) return { ok: false, missing: [], text: "could not list the transactions of the period on chain" };
   // A statement cut to its newest transactions is checked from its cut point on: every incoming
   // payment after the cut must be in it, and the count since the cut must be the one it states.
@@ -496,11 +496,11 @@ function checkCut(c: Canon, cov: NonNullable<FreshCoverage>, count: number): Cov
   const why = cov.reasons?.length ? ` (${cov.reasons.join("; ")})` : "";
   const reached = cov.listedFrom === undefined ? (cov.capped ? null : periodBounds(c).lo) : cov.listedFrom;
   if (!(reached != null && reached > 0 && reached <= cut)) {
-    return { ok: false, missing: [], text: `not checked: the transactions after ${utc(cut)} could not all be listed on chain${why}` };
+    return { ok: false, missing: [], text: `not checked, because the transactions after ${utc(cut)} could not all be listed on chain${why}` };
   }
   const unread = (cov.unread ?? []).filter((t) => !(t > 0) || t >= cut).length;
   if (unread) {
-    return { ok: false, missing: [], text: `not checked: ${plural(unread, "transaction")} after ${utc(cut)} could not be read${why}` };
+    return { ok: false, missing: [], text: `not checked, because ${plural(unread, "transaction")} after ${utc(cut)} could not be read${why}` };
   }
   const times = (cov.times ?? []).filter((t) => t > 0);
   const known = new Set([...c.rows, ...c.excluded].map((r) => `${r.signature}|${r.mint}`));
@@ -559,7 +559,7 @@ export function verdict(c: Canon, signed: boolean, rows: RowCheck[], excluded: R
   ];
   let headline = `${n} of ${n} ${rowsWord(n)} recomputed and ${n === 1 ? "matches" : "match"}`;
   let tone: Tone = "green";
-  if (!signed) headline = "Signature does not match";
+  if (!signed) headline = "Changed after signing, or not signed by this wallet";
   else if (bad) headline = `${bad} of ${n} ${rowsWord(n)} ${bad === 1 ? "does" : "do"} not match`;
   else if (exBad) headline = exBad === 1 ? "1 excluded payment is a regular payment left out of the totals" : `${exBad} excluded payments are regular payments left out of the totals`;
   else if (!totals.ok) headline = totals.reasons.includes("NBU total is missing") ? "NBU total is missing" : "Totals do not add up from the rows";

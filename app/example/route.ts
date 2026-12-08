@@ -7,5 +7,6 @@ export async function GET() {
   await connection(); // read the variable at request time, not at build time
   const link = process.env.DEMO_VERIFY_LINK;
   if (!link || !link.startsWith("/verify#")) return new Response("No example is set up on this server.", { status: 404 });
-  return new Response(null, { status: 307, headers: { Location: link } });
+  // ?example=1 lets the page say it is an example and offer the way back to the start page.
+  return new Response(null, { status: 307, headers: { Location: link.replace("/verify#", "/verify?example=1#") } });
 }

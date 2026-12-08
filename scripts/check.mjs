@@ -445,8 +445,8 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(v.headline, "1 of 1 row recomputed and matches");
     assert.deepEqual(v.lines.map((l) => l.state), ["ok", "ok", "ok", "ok", "ok"]);
     const forged = st.verdict(c, false, checks, exNone, st.compareTotals(c), st.checkCoverage(c, null, false));
-    assert.equal(forged.headline, "Signature does not match");
-    assert.equal(forged.lines[4].text, "Coverage: not checked: the signature does not match");
+    assert.equal(forged.headline, "Changed after signing, or not signed by this wallet");
+    assert.equal(forged.lines[4].text, "Coverage: not checked, because the signature does not match");
   });
   const offByKopek = JSON.parse(JSON.stringify(c));
   offByKopek.totals.market = (Number(c.totals.market) + 0.01).toFixed(2);
@@ -471,7 +471,7 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.ok(eChecks[0].reasons.includes("amount on chain is 40, link says 140"), eChecks[0].reasons.join("; "));
     assert.equal(eSigned, false);
     assert.equal(eV.ok, false);
-    assert.equal(eV.headline, "Signature does not match");
+    assert.equal(eV.headline, "Changed after signing, or not signed by this wallet");
     assert.deepEqual(eV.lines.map((l) => l.state), ["fail", "fail", "ok", "fail", "fail"]);
     assert.equal(eV.tone, "red");
   });
@@ -612,12 +612,12 @@ test("request budget: child calls count against the parent, abort stops work", (
   test("a cut statement is 'not checked' when something after the cut point was not listed or not read; block time 0 says nothing", () => {
     const hole = notChecked({ listedFrom: null });
     assert.equal(hole.ok, false);
-    assert.equal(hole.text, `not checked: the transactions after ${stamp} could not all be listed on chain (1 token account could not be read)`);
+    assert.equal(hole.text, `not checked, because the transactions after ${stamp} could not all be listed on chain (1 token account could not be read)`);
     assert.equal(notChecked({ listedFrom: at + 30 }).ok, false); // listing stopped after the cut point
     assert.equal(notChecked({ listedFrom: 0 }).ok, false);
     const unread = notChecked({ unread: [at + 10] });
     assert.equal(unread.ok, false);
-    assert.match(unread.text, /^not checked: 1 transaction after .+ could not be read \(1 token account could not be read\)$/);
+    assert.match(unread.text, /^not checked, because 1 transaction after .+ could not be read \(1 token account could not be read\)$/);
     assert.equal(notChecked({ unread: [0] }).ok, false); // an unread transaction without a time may be after the cut
     assert.equal(notChecked({ unread: [at - 100] }).ok, true); // before the cut: does not matter
     // a block time of 0 in the list does not show that the listing reached the cut point

@@ -129,13 +129,95 @@ function Row({ r, currency }: { r: PayslipRow; currency: Currency }) {
   );
 }
 
+// The same row as a card for narrow screens: the value in the user's currency comes first.
+function RowCard({ r, currency }: { r: PayslipRow; currency: Currency }) {
+  return (
+    <li className="border-t border-slate-100 py-3 first:border-t-0">
+      <div className="flex items-baseline justify-between gap-3">
+        <div className="min-w-0">
+          <div className="font-medium tabular-nums text-slate-900">{fmtAmount(r.amount)} {r.symbol}</div>
+          <div className="text-xs text-slate-500">
+            {fmtTime(r.time)},{" "}
+            <a className="underline underline-offset-2" href={`https://solscan.io/tx/${r.signature}`} target="_blank" rel="noreferrer">Solscan</a>
+          </div>
+        </div>
+        <div className="shrink-0 text-right">
+          {r.status === "not_priced" ? (
+            <span className="text-sm text-amber-700">Not priced</span>
+          ) : (
+            <>
+              <div className="font-semibold tabular-nums text-slate-900">{money(r.valueFiatMarket, currency)}</div>
+              {currency === "UAH" && r.valueFiatNbu != null && <div className="text-xs tabular-nums text-slate-500">NBU {money(r.valueFiatNbu, currency)}</div>}
+            </>
+          )}
+        </div>
+      </div>
+      <div className="mt-1 text-xs text-slate-500">
+        {r.sender && (
+          <>
+            from <a className="underline underline-offset-2" href={`https://solscan.io/account/${r.sender}`} target="_blank" rel="noreferrer">{short(r.sender)}</a>{" "}
+          </>
+        )}
+        {r.invoice ? (
+          <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-800">
+            {r.senderLabel}
+            <Help k="invoice" />
+          </span>
+        ) : (
+          r.senderLabel && <span className="text-slate-400">({r.senderLabel})</span>
+        )}
+      </div>
+      <HintLine n={amountHint(r.mint, r.amount, r.invoice || r.senderLabel)} />
+      <div className="mt-1 text-xs text-slate-500">
+        {r.status === "not_priced" ? r.reason : <SourceText p={r.price} />}
+        {r.note && <div className="mt-1 inline-block rounded bg-slate-100 px-2 py-0.5 text-slate-600">{r.note}</div>}
+        {r.status === "ok" && !r.listed && <div className="mt-1">Realisable: {money(r.realisableFiat, currency)}{r.realisableNote && r.realisableFiat == null ? `, ${r.realisableNote}` : ""}<Help k="realisable" /></div>}
+        {r.fxMarket && <div className="mt-1 text-slate-400">1 USD = {r.fxMarket.rate.toFixed(4)} {currency} on {r.fxMarket.date} (CoinGecko market)</div>}
+        {r.fxNbu && <div className="text-slate-400">1 USD = {r.fxNbu.rate.toFixed(4)} UAH (National Bank of Ukraine)</div>}
+      </div>
+    </li>
+  );
+}
+
 const HELP = {"invoice": "Invoice: the payment link of this invoice adds a reference key to the transaction, derived from your wallet and the invoice number, and asks for the memo 'Invoice n' for wallets that drop the key. The key moves no money and signs nothing. Finding it here means the payment refers to this invoice, not that the invoice is paid in full: the amount asked is not on chain, so check it on the invoice page. It does not show who paid: anyone can pay with the link.", "realisable": "Realisable: roughly what you could have sold this for. Tokens listed on CoinGecko count at market value. Other tokens count at no more than 2% of what their pool traded in the day before the payment.", "nbu": "NBU rate: the official US dollar rate of the National Bank of Ukraine for the payment day (Kyiv date).", "pool": "Pool: a place on a Solana exchange where this token trades. Small tokens are priced from the last trade in their main pool.", "excluded": "Excluded: tiny amounts under one cent and tokens that look like spam (not listed on CoinGecko and barely traded). They are not counted in totals.", "market": "Market value: the token price near the payment time, converted with the CoinGecko market rate of the US dollar for that day."} as const;
 
-// Small "?" with a plain-language tooltip.
-function Help({ k }: { k: keyof typeof HELP }) {
+// Small "?" that opens a plain-language note on tap, click or keyboard (a title tooltip never shows on a phone).
+// On a phone the note sits at the bottom of the screen, so it never runs off the edge. A tap outside or
+// Escape closes it. `align="right"` for a "?" near the right edge of a wide screen.
+export function Help({ k, align = "left" }: { k: keyof typeof HELP; align?: "left" | "right" }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [open]);
   return (
-    <span title={HELP[k]} aria-label={HELP[k]} className="ml-1 inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full border border-slate-300 align-middle text-[10px] font-normal normal-case text-slate-400">
-      ?
+    <span ref={box} className="relative inline-block normal-case tracking-normal">
+      <button
+        type="button"
+        aria-label={`What is this: ${HELP[k].split(":")[0]}`}
+        aria-expanded={open}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setOpen((o) => !o);
+        }}
+        className="ml-1 inline-flex h-5 w-5 items-center justify-center rounded-full border border-slate-300 align-middle text-[10px] font-normal text-slate-500 hover:border-slate-500 hover:text-slate-800"
+      >
+        ?
+      </button>
+      {open && (
+        <span role="note" className={`fixed inset-x-4 bottom-4 z-30 block rounded-lg border border-slate-200 bg-white p-3 text-left text-xs font-normal leading-relaxed text-slate-700 shadow-lg sm:absolute sm:inset-x-auto sm:bottom-auto sm:top-6 sm:w-64 ${align === "right" ? "sm:right-0" : "sm:left-0"}`}>
+          {HELP[k]}
+        </span>
+      )}
     </span>
   );
 }
@@ -163,6 +245,16 @@ export default function Statement({ demo }: { demo?: Demo | null }) {
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<Payslip | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
+  const resultRef = useRef<HTMLElement>(null);
+  const scrollOnData = useRef(false);
+
+  // After "Build statement" or "Try a demo wallet" the result starts below the form: on a phone
+  // that is off screen, so bring it into view once it is ready.
+  useEffect(() => {
+    if (!data || !scrollOnData.current) return;
+    scrollOnData.current = false;
+    resultRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [data]);
 
   // A link with ?address=&from=&to=&currency= builds the statement on open (the demo link uses it).
   const started = useRef(false);
@@ -175,6 +267,7 @@ export default function Statement({ demo }: { demo?: Demo | null }) {
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
+    scrollOnData.current = true;
     void build({ address, from, to, currency });
   }
 
@@ -184,6 +277,7 @@ export default function Statement({ demo }: { demo?: Demo | null }) {
     setFrom(demo.from);
     setTo(demo.to);
     setCurrency(demo.currency);
+    scrollOnData.current = true;
     window.history.replaceState(null, "", `/?${new URLSearchParams({ address: demo.wallet, from: demo.from, to: demo.to, currency: demo.currency })}`);
     void build({ address: demo.wallet, from: demo.from, to: demo.to, currency: demo.currency });
   }
@@ -238,7 +332,7 @@ export default function Statement({ demo }: { demo?: Demo | null }) {
 
   return (
     <main className="mx-auto w-full max-w-5xl px-5 py-10 text-slate-800">
-      <header className="mb-8 flex items-end justify-between border-b border-slate-200 pb-5">
+      <header className="mb-8 flex flex-wrap items-end justify-between gap-3 border-b border-slate-200 pb-5">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Payslip</h1>
           <p className="mt-1 text-sm text-slate-500">Crypto payments you received, in your own currency. Every rate has a source you can check.</p>
@@ -288,12 +382,12 @@ export default function Statement({ demo }: { demo?: Demo | null }) {
       {error && <p className="mt-6 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-800">{error}</p>}
 
       {data && (
-        <section className="mt-8">
+        <section ref={resultRef} className="mt-8 scroll-mt-4">
           <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
             <h2 className="text-lg font-semibold text-slate-900">
-              Requested period {data.from} to {data.to}
+              Requested period <span className="whitespace-nowrap">{data.from}</span> to <span className="whitespace-nowrap">{data.to}</span>
             </h2>
-            <p className="font-mono text-xs text-slate-500">
+            <p className="break-all font-mono text-xs text-slate-500">
               {data.address}{" "}
               <a href={`/invoice#to=${data.address}&currency=${data.currency}`} className="ml-2 font-sans text-slate-600 underline underline-offset-2 hover:text-slate-900">Send an invoice</a>
             </p>
@@ -322,16 +416,15 @@ export default function Statement({ demo }: { demo?: Demo | null }) {
             {data.scan.asOf != null && <> Period ends today: as of {hhmm(data.scan.asOf)} UTC, newer payments appear after about 10 minutes.</>}
             {data.scan.reasons.length > 0 && <> {data.scan.reasons.join(". ")}.</>}
           </p>
-          <div className="mb-6 grid gap-3 sm:grid-cols-3">
+          <div className={`mb-6 grid gap-3 ${data.totals.nbu != null ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
             <Total label="Total at market rate" help="market" value={money(data.totals.market, cur)} hint={[
                 `${data.totals.counts.ok} payments, CoinGecko USD to ${cur}.`,
                 data.totals.marketIncomplete ? `Incomplete: ${[data.scan.truncated ? "not every transaction of the period is covered" : "", data.totals.counts.not_priced ? `${data.totals.counts.not_priced} payments could not be priced` : ""].filter(Boolean).join(", ")}.` : "",
+                data.totals.nbu == null ? `Central bank rates are shown for UAH only.` : "",
                 data.totals.unlistedCount ? `Includes ${data.totals.unlistedCount} unlisted ${data.totals.unlistedCount === 1 ? "token" : "tokens"} at market price, see realisable.` : "",
               ].filter(Boolean).join(" ")} />
-            {data.totals.nbu != null ? (
+            {data.totals.nbu != null && (
               <Total label="Total at NBU rate" help="nbu" value={money(data.totals.nbu, cur)} hint={data.totals.nbuIncomplete ? `Incomplete: ${incompleteWhy(data, "no NBU rate for its day", data.rows.filter((r) => r.status === "ok" && r.valueFiatNbu == null).length)}` : "Official rate of the National Bank of Ukraine on each day"} />
-            ) : (
-              <Total label="Official rate" value="-" hint={`Central bank rates are shown for UAH only. ${cur} uses the CoinGecko market rate.`} />
             )}
             <Total label="Realisable" help="realisable" value={money(data.totals.realisable, cur)} hint={data.totals.realisableIncomplete ? `Incomplete: ${incompleteWhy(data, "no trading history", data.rows.filter((r) => r.status === "ok" && r.realisableFiat == null).length)}` : "What you could get by selling, given how much the pool traded"} />
           </div>
@@ -347,16 +440,20 @@ export default function Statement({ demo }: { demo?: Demo | null }) {
                   : "No incoming payments in this period."}
             </p>
           ) : (
-            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white px-4 shadow-sm">
+            <>
+            <ul className="rounded-xl border border-slate-200 bg-white px-4 text-sm shadow-sm sm:hidden">
+              {main.map((r) => <RowCard key={r.signature + r.mint} r={r} currency={cur} />)}
+            </ul>
+            <div className="hidden overflow-x-auto rounded-xl border border-slate-200 bg-white px-4 shadow-sm sm:block">
               <table className="w-full text-sm">
                 <thead className="text-left text-xs uppercase tracking-wide text-slate-400">
                   <tr>
                     <th className="py-3 pr-4 font-medium">Date</th>
                     <th className="py-3 pr-4 font-medium">Received</th>
                     <th className="py-3 pr-4 font-medium">How it was priced</th>
-                    <th className="py-3 pr-4 text-right font-medium">Market value<Help k="market" /></th>
-                    {cur === "UAH" && <th className="py-3 pr-4 text-right font-medium">At NBU rate<Help k="nbu" /></th>}
-                    <th className="py-3 text-right font-medium">Realisable<Help k="realisable" /></th>
+                    <th className="py-3 pr-4 text-right font-medium">Market value<Help k="market" align="right" /></th>
+                    {cur === "UAH" && <th className="py-3 pr-4 text-right font-medium">At NBU rate<Help k="nbu" align="right" /></th>}
+                    <th className="py-3 text-right font-medium">Realisable<Help k="realisable" align="right" /></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -364,11 +461,13 @@ export default function Statement({ demo }: { demo?: Demo | null }) {
                 </tbody>
               </table>
             </div>
+            </>
           )}
 
           {excluded.length > 0 && (
             <details className="mt-4 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm">
-              <summary className="cursor-pointer text-slate-600">Excluded (spam, dust): {excluded.length} {excluded.length === 1 ? "payment" : "payments"}, not counted in totals<Help k="excluded" /></summary>
+              <summary className="cursor-pointer text-slate-600">Excluded (spam, dust): {excluded.length} {excluded.length === 1 ? "payment" : "payments"}, not counted in totals</summary>
+              <p className="mt-2 text-xs text-slate-500">{HELP.excluded}</p>
               <ul className="mt-3 divide-y divide-slate-200">
                 {excluded.map((r) => (
                   <li key={r.signature + r.mint} className="flex flex-wrap justify-between gap-2 py-2 text-xs text-slate-500">
@@ -392,7 +491,7 @@ export default function Statement({ demo }: { demo?: Demo | null }) {
           {data.attribution.endpoints.length > 0 && (
             <div className="mt-6 rounded-xl border border-slate-200 bg-white p-4 text-xs text-slate-500">
               <div className="mb-2 font-medium text-slate-700">Data sources used for this statement</div>
-              <ul className="space-y-1 font-mono">
+              <ul className="space-y-1 break-all font-mono">
                 {data.attribution.endpoints.map((e) => <li key={e}>CoinGecko API {e}</li>)}
                 <li>Solana RPC getSignaturesForAddress, getTransaction, getTokenAccountsByOwner</li>
                 {cur === "UAH" && <li>National Bank of Ukraine NBUStatService exchange</li>}

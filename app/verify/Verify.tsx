@@ -7,6 +7,7 @@ import {
   checkCoverage, checkExcluded, checkRows, compareTotals, DAMAGED, DamagedLink, decodeLink, editAmount, fmtFiat, fmtPrice, show, symbolOf,
   verdict, verifyStatement, type Canon, type LinkPayload, type RecheckReply, type Verdict,
 } from "@/lib/statement";
+import Link from "next/link";
 import { amountHint, amountHintText } from "@/lib/invoice";
 
 async function fetchFresh(p: LinkPayload, onProgress: (s: string) => void): Promise<RecheckReply> {
@@ -49,6 +50,13 @@ export default function Verify() {
   const [exChecks, setExChecks] = useState<{ ok: boolean; reasons: string[] }[]>([]);
   const [status, setStatus] = useState("Reading the link...");
   const [error, setError] = useState<string | null>(null);
+  const [example, setExample] = useState(false);
+
+  // /example opens this page with ?example=1: say what the page is, for someone who did not get a link.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- read once from the URL
+    setExample(new URLSearchParams(window.location.search).get("example") === "1");
+  }, []);
 
   // A new link pasted into the same tab only changes the hash: start over with it.
   useEffect(() => {
@@ -90,7 +98,7 @@ export default function Verify() {
     (async () => {
       const signed = await verifyStatement(shown, payload.sig);
       const rechecked = fresh.rows.length === payload.c.rows.length && fresh.excluded.length === payload.c.excluded.length && (fresh.rows.length > 0 || fresh.excluded.length > 0 || fresh.coverage != null);
-      const checks = rechecked ? checkRows(shown, fresh.rows) : shown.rows.map(() => ({ ok: false, reasons: ["not rechecked: the signature does not match"] }));
+      const checks = rechecked ? checkRows(shown, fresh.rows) : shown.rows.map(() => ({ ok: false, reasons: ["not rechecked, because the signature does not match"] }));
       const ex = rechecked ? checkExcluded(shown, fresh.excluded) : [];
       const v = verdict(shown, signed, checks, ex, compareTotals(shown, fresh.rows), checkCoverage(shown, fresh.coverage, signed));
       if (!live) return;
@@ -114,13 +122,20 @@ export default function Verify() {
   const c = shown;
   return (
     <main className="mx-auto w-full max-w-5xl px-5 py-10 text-slate-800">
-      <header className="mb-8 flex items-end justify-between border-b border-slate-200 pb-5">
+      <header className="mb-8 flex flex-wrap items-end justify-between gap-3 border-b border-slate-200 pb-5">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Payslip check</h1>
           <p className="mt-1 text-sm text-slate-500">Every row of a signed statement, rechecked against Solana and CoinGecko.</p>
         </div>
         <a href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer" className="text-sm text-slate-500 underline underline-offset-2 hover:text-slate-800">Data by Coingecko API</a>
       </header>
+
+      {example && (
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-900">
+          <span>Example: this is what your accountant sees when you send the link. It rechecks every row on its own, without your wallet.</span>
+          <Link href="/" className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700">Make your own statement</Link>
+        </div>
+      )}
 
       {error && <p className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-800">{error}</p>}
 
@@ -144,10 +159,10 @@ export default function Verify() {
             )}
           </section>
 
-          <div className="mb-5 grid gap-3 text-sm sm:grid-cols-3">
+          <div className={`mb-5 grid gap-3 text-sm ${c.totals.nbu != null ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
             <div className="rounded-xl border border-slate-200 bg-white p-4"><div className="text-xs uppercase text-slate-400">Period</div>{c.from} to {c.to}</div>
             <div className="rounded-xl border border-slate-200 bg-white p-4"><div className="text-xs uppercase text-slate-400">Market total</div>{c.currency} {fmtFiat(c.totals.market)}{c.incomplete.market ? " (marked incomplete)" : ""}</div>
-            <div className="rounded-xl border border-slate-200 bg-white p-4"><div className="text-xs uppercase text-slate-400">NBU total</div>{c.totals.nbu != null ? `UAH ${fmtFiat(c.totals.nbu)}${c.incomplete.nbu ? " (marked incomplete)" : ""}` : "n/a"}</div>
+            {c.totals.nbu != null && <div className="rounded-xl border border-slate-200 bg-white p-4"><div className="text-xs uppercase text-slate-400">NBU total</div>UAH {fmtFiat(c.totals.nbu)}{c.incomplete.nbu ? " (marked incomplete)" : ""}</div>}
           </div>
 
           {fresh && fresh.rows.length > 0 && (
@@ -163,7 +178,31 @@ export default function Verify() {
             </div>
           )}
 
-          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white px-4 shadow-sm">
+          <ul className="rounded-xl border border-slate-200 bg-white text-sm shadow-sm sm:hidden">
+            {c.rows.map((r, i) => {
+              const k = rowChecks?.[i];
+              const n = amountHint(r.mint, r.amount, r.invoice);
+              return (
+                <li key={r.signature + r.mint + i} className={`border-t border-slate-100 px-4 py-3 first:border-t-0 ${k && !k.ok ? "bg-red-50" : ""}`}>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="font-medium">{show(r.amount)} {symbolOf(r)}</div>
+                      <div className="text-xs text-slate-500">
+                        <a className="underline underline-offset-2" href={`https://solscan.io/tx/${r.signature}`} target="_blank" rel="noreferrer">{when(r.ts)} UTC</a>
+                        {r.usdPrice ? `, $${fmtPrice(r.usdPrice)}` : ""}
+                      </div>
+                    </div>
+                    <div className="shrink-0 text-right font-semibold tabular-nums">{r.fiatValue != null ? `${c.currency} ${fmtFiat(r.fiatValue)}` : "not priced"}</div>
+                  </div>
+                  {r.invoice && <div className="text-xs text-slate-500">For invoice {r.invoice}: the payment carries this invoice&apos;s key or memo on chain.</div>}
+                  {n && <div className="text-xs text-slate-400">{amountHintText(n)} Shown by this page only.</div>}
+                  <div className={`mt-1 text-xs ${k && !k.ok ? "text-red-700" : "text-emerald-700"}`}>{!k ? "Rechecking..." : k.ok ? "Matches" : k.reasons.join("; ")}</div>
+                </li>
+              );
+            })}
+          </ul>
+
+          <div className="hidden overflow-x-auto rounded-xl border border-slate-200 bg-white px-4 shadow-sm sm:block">
             <table className="w-full text-sm">
               <thead className="text-left text-xs uppercase tracking-wide text-slate-400">
                 <tr>
