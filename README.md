@@ -16,7 +16,7 @@ It does three things:
 
 ## For judges (60 seconds)
 
-1. **The accountant's view, no wallet needed:** https://payslip-solana.vercel.app/example opens a statement signed by our demo wallet. Each row is read again from Solana and priced again from CoinGecko in your browser session. Press "Try editing a number" to see a changed row turn red.
+1. **The accountant's view, no wallet needed:** https://payslip-solana.vercel.app/example opens a statement signed by our demo wallet. The page checks the signature in your browser and sends the signed statement to our server, which reads each row again from Solana and prices it again from CoinGecko. Press "Try editing a number" to see a changed row turn red.
 2. **The statement itself:** https://payslip-solana.vercel.app, press "Try a demo wallet". The demo wallet holds payments we sent ourselves on mainnet: USDC, SOL, a token with no CoinGecko listing priced from its pool, a tiny amount and a spam-sized token that are left out with the reason. You can also paste any Solana address that receives payments.
 3. **Invoices:** https://payslip-solana.vercel.app/invoice makes the Solana Pay QR code.
 
@@ -32,7 +32,7 @@ What the statement shows for each incoming payment:
 - for a token whose pools stopped trading, the date of its last trade (CoinGecko onchain data)
 - spam airdrops and tiny amounts are folded into a "Left out" block with the reason
 
-Why not a portfolio or trade tracker: those count trades and gains. Payslip counts income, one row per payment, next to the official NBU rate, and the person who checks it needs no wallet. Each row says how close its price is to the payment: tokens without a CoinGecko listing are priced from their pool's minute candles (usually a few minutes away), listed coins from CoinGecko's hourly history (up to about 30 minutes away).
+Why not a portfolio or trade tracker: those count trades and gains. Payslip counts income, one row per payment, next to the official NBU rate, and the person who checks it needs no wallet. Each row says how close its price is to the payment. USDC, USDT and SOL use CoinGecko's hourly history (up to about 30 minutes away). Other tokens, listed or not, use their pool's minute candles first (usually a few minutes away), then the hourly coin price if no pool traded within 60 minutes.
 
 No database and no accounts. The server keeps only a cache of public chain and price data.
 
@@ -42,7 +42,7 @@ Privacy of logs: the app's own code never writes the wallet address to logs. In 
 
 - The wallet signs a short text with the wallet, the period, the currency, the totals and a hash of every row (`solana:signMessage` through the Wallet Standard: Phantom, Solflare, Backpack). Nothing is sent on chain and there is no fee.
 - Only the wallet that received the payments can sign. If another account connects, the page says so and does not ask it to sign.
-- The statement and the signature travel in the link fragment (`/verify#...`), so our server does not store them. A link holds up to 16 KB; a longer statement asks for a shorter period.
+- The statement and the signature travel in the link fragment (`/verify#...`), so our server does not save them; a recheck result is kept in memory for up to 10 minutes, so many people opening one link share it. A link holds up to 16 KB; a longer statement asks for a shorter period.
 - `/verify` checks the signature in the browser, then calls `POST /api/recheck`. The server checks the signature again before any outside call, reads every row's transaction from the chain again and prices it again by the same rules. Each row says "Matches" or what differs.
 - "Try editing a number" on the check page changes one amount in that page only, so the accountant can see what an edited link would look like.
 - A signature shows who issued the statement and that it was not changed. It does not show where the money came from.
@@ -91,7 +91,7 @@ Variables in `.env.example`, all optional:
 | Variable | What it does |
 |---|---|
 | `COINGECKO_API_KEY` | CoinGecko key. With it the app calls `pro-api.coingecko.com` with the `x-cg-pro-api-key` header; without it, the public CoinGecko and GeckoTerminal endpoints with their tight limits. Read on the server only. |
-| `HELIUS_API_KEY` | Optional, makes statements much faster. With it, Solana reads (signatures, transactions) go to Helius, which keeps full history; the app stays under 8 requests per second for the whole server, the free plan allows 10. Without it, the public mainnet-beta and publicnode endpoints below are used. The key goes into the request URL built on the server and is masked (`api-key=***`) in anything that could be logged. |
+| `HELIUS_API_KEY` | Optional, makes statements much faster. With it, Solana reads (signatures, transactions) go to Helius, which keeps full history; the app stays under 8 requests per second for each server instance, the free plan allows 10. Without it, the public mainnet-beta and publicnode endpoints below are used. The key goes into the request URL built on the server and is masked (`api-key=***`) in anything that could be logged. |
 | `SOLANA_RPC` | Solana RPC endpoint. Default: Helius if `HELIUS_API_KEY` is set, otherwise `https://solana-rpc.publicnode.com`. |
 | `SOLANA_RPC_ACCOUNTS` | RPC for `getTokenAccountsByOwner`, which publicnode blocks. Default `https://api.mainnet-beta.solana.com`. |
 | `SOLANA_RPC_HISTORY` | RPC for `getSignaturesForAddress`. publicnode keeps only about two days of signatures, so the default is Helius with a key, otherwise `https://api.mainnet-beta.solana.com`. Both keep full history. |
@@ -103,7 +103,7 @@ Variables in `.env.example`, all optional:
 
 API responses are cached in memory and in `.cache/`. A repeated statement reuses them: past prices and transactions never change, so they are not fetched again. Prices from the last hour, today's rates and the list of transactions for a period that ends today are refreshed after 5 to 10 minutes.
 
-A statement covers a fixed set: the newest 300 transactions of the period. It is shown only when every one of them is read and priced, so the same request gives the same total. If that takes longer than 25 seconds, or a price source is briefly down, the API answers 202 "still computing" and the page asks again; the work done so far is kept.
+A statement covers a fixed set: the newest 300 transactions of the period. It is shown only when every one of them is read and has a price or a stated reason why not, so the same request gives the same total. If that takes longer than 25 seconds, or a price source is briefly down, the API answers 202 "still computing" and the page asks again; the work done so far is kept.
 
 ## How Coingecko API is used
 
