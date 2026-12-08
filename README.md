@@ -4,7 +4,7 @@
 
 Paid in crypto? Get a statement of the payments you received on Solana, in your own currency, with a source for every rate. Sign it with the same wallet and send your accountant a link that rechecks every row. Not tax advice.
 
-Payslip is for freelancers and contributors who get paid in USDC, SOL and smaller tokens but report income in hryvnia, euro, naira, rupee or peso. Their accountant usually has no wallet. Payslip gives both of them one readable page: what came in, when, what it was worth at that minute, and a link to check every number.
+Payslip is for freelancers and contributors who get paid in USDC, SOL and smaller tokens but report income in hryvnia, euro, naira, rupee or peso. Their accountant usually has no wallet. Payslip gives both of them one readable page: what came in, when, what it was worth at the time of the payment, and a link to check every number.
 
 It does three things:
 
@@ -12,10 +12,12 @@ It does three things:
 2. **Signed link for the accountant.** Connect the wallet that received the payments and sign the statement. The accountant opens the link at `/verify`, without a wallet, and sees each row rechecked against Solana and CoinGecko.
 3. **Invoice.** `/invoice` makes a Solana Pay link and QR code for a USDC payment with an invoice number. When the client pays, the statement marks that row "For invoice n".
 
+**What is different.** Tax tools like Koinly or CoinTracker count a whole portfolio and ask you to trust their numbers. Payslip does one thing: income, one row per payment, and the person who checks it is a stranger with no wallet. They open a link and every row is read again from Solana and priced again from CoinGecko, including tokens that only trade in one pool, or stopped trading a year ago.
+
 ## For judges (60 seconds)
 
 1. **The accountant's view, no wallet needed:** https://payslip-solana.vercel.app/example opens a statement signed by our demo wallet. Each row is read again from Solana and priced again from CoinGecko in your browser session. Press "Try editing a number" to see a changed row turn red.
-2. **The statement itself:** https://payslip-solana.vercel.app, press "Try a demo wallet". The demo wallet holds payments we sent ourselves on mainnet: USDC, SOL, a token with no CoinGecko listing priced from its pool, dust and a spam-sized token that are left out with the reason. You can also paste any Solana address that receives payments.
+2. **The statement itself:** https://payslip-solana.vercel.app, press "Try a demo wallet". The demo wallet holds payments we sent ourselves on mainnet: USDC, SOL, a token with no CoinGecko listing priced from its pool, a tiny amount and a spam-sized token that are left out with the reason. You can also paste any Solana address that receives payments.
 3. **Invoices:** https://payslip-solana.vercel.app/invoice makes the Solana Pay QR code.
 
 ![Statement for the demo wallet](docs/1-statement.png)
@@ -25,8 +27,10 @@ What the statement shows for each incoming payment:
 - the amount and who sent it (with a link to the transaction on Solscan)
 - the USD price near the payment time and where it came from: a CoinGecko coin price, or the last trade in the token's main pool, with the time gap in minutes
 - the value at the market rate in your currency, and for UAH also at the official National Bank of Ukraine rate
-- "Realisable": roughly what the payment could have been sold for. Listed tokens count at market value; unlisted tokens at no more than 2% of what their pool traded in the 24 h before the payment
-- spam airdrops and dust are folded into an "Excluded" block with the reason
+- "If sold": roughly what the payment could have been sold for. Listed tokens count at market value; unlisted tokens at no more than 2% of what their pool traded in the 24 h before the payment
+- "Worth today": the same amount at today's CoinGecko price, next to the value at payment time. Shown only, not signed, because it changes every minute
+- for a token whose pools stopped trading, the date of its last trade (CoinGecko onchain data)
+- spam airdrops and tiny amounts are folded into a "Left out" block with the reason
 
 Why not a portfolio or trade tracker: those count trades and gains. Payslip counts income, one row per payment, next to the official NBU rate, and the person who checks it needs no wallet. Each row says how close its price is to the payment: tokens without a CoinGecko listing are priced from their pool's minute candles (usually a few minutes away), listed coins from CoinGecko's hourly history (up to about 30 minutes away).
 
@@ -106,14 +110,17 @@ A statement covers a fixed set: the newest 300 transactions of the period. It is
 | Endpoint | Why |
 |---|---|
 | `/onchain/networks/solana/tokens/{mint}/info` | Token name, symbol, `coingecko_coin_id` (decides the price route) |
-| `/onchain/networks/solana/tokens/{mint}/pools` | The token's pools, the most liquid one is used for small tokens and for "Realisable" |
-| `/onchain/networks/solana/pools/{pool}/ohlcv/minute` | Price near the payment minute for tokens without a coin price: the last trade in one of the token's top 3 pools within 60 minutes |
-| `/coins/{id}/market_chart/range` | Price of USDC, USDT and SOL (one series per statement), and the fallback for listed tokens when no pool traded near the payment (hourly points for older dates) |
+| `/onchain/networks/solana/tokens/{mint}/pools?include_inactive_source=true` | The token's pools, including pools nobody trades any more, each with the time of its last swap. Pools that still traded at the payment time are tried first, then by liquidity: today's biggest pool may have died before the payment |
+| `/onchain/networks/solana/pools/{pool}/ohlcv/minute` | Price near the payment minute for tokens without a coin price: the last trade in one of those pools within 60 minutes |
+| `/coins/{id}/market_chart/range?interval=hourly` | Price of USDC, USDT and SOL (one series per statement), and the fallback for listed tokens when no pool traded near the payment. `interval=hourly` always: without it CoinGecko returns 5-minute points for the last day and hourly ones later, so a row signed on the payment day would be rechecked against another point the next day |
+| `/onchain/simple/networks/solana/token_price/{addresses}?include_inactive_source=true` | "Worth today" for every priced token in one call; a dead token gets its last trade price |
 | `/onchain/networks/solana/pools/{pool}/ohlcv/hour` | 24 h trading volume before the payment: tells a real token from a spam airdrop and caps "Realisable" for unlisted tokens |
 | `/coins/usd-coin/history` | Market USD rate in UAH, EUR, NGN, INR, PHP on the payment day |
 | `/simple/price` | Same rate for today, and the USDC price for invoices |
 
 Every statement lists the endpoints it used under the table, and each row links to the coin or pool page so anyone can recheck the price.
+
+An example of the long tail, checked on 8 Dec 2026: ZMB (`DS4QiZfkp39PsHXYCRV3NkyDUKV9SpTczp2qnAUg6Nt6`) has no CoinGecko coin price. Its two biggest pools by today's reserve stopped trading in June 2024; its small ZMB/USDT pool traded until 28 Nov 2025. We priced a payment at 05:57 UTC that day (a test call, not a real transfer): it comes from the USDT pool's minute candle 3 minutes before it. For a payment a month later the row says the token's last trade was on 28 Nov 2025. Before this change the same payment came out "Not priced", because only today's three biggest pools were tried.
 
 ## How Solana is used
 
@@ -134,7 +141,9 @@ Every statement lists the endpoints it used under the table, and each row links 
 - Without a key, history comes from the public mainnet-beta RPC (about 40 calls per 10 seconds). Measured on 04.12 with an empty cache: a wallet with 197 transactions in two weeks took about 7 minutes (about a minute to list them, the rest to read them one by one, slowed by rate limits). The page shows how far it got and keeps asking; repeats come from cache in under a second. A private RPC (`SOLANA_RPC_HISTORY`, `SOLANA_RPC_TX`) removes most of that wait. If the history source is not archival, or it stops early, the statement says from which date history is missing.
 - Pool volume and price of a token that is not listed on CoinGecko can be pumped by its owner. Such a token is kept only if its pool traded in at least 3 separate hours of the day before the payment. The market total includes it at market price and says so; the realisable total caps it at 2% of that day's pool volume. A low GeckoTerminal trust score shows a warning on the row.
 - A price more than 60 minutes away from the payment is not used: the row says "Not priced" instead of guessing.
-- "Realisable" is a rule of thumb (2% of the day's pool volume), not a quote.
+- "If sold" is a rule of thumb (2% of the day's pool volume), not a quote.
+- "Worth today" is not part of the signed statement and the accountant's page does not recheck it.
+- When many people open the same signed link at once, the server rechecks it once and shares the answer for up to 10 minutes (60 seconds for a period that ends today). The same holds for a statement: one build per wallet, period and currency, shared for 5 minutes. Measured on a local production build on 8 Dec: 30 visitors from 30 addresses opening the example at once all got their answer in about 3 seconds, none was asked to wait.
 - Token accounts that were already closed are not found, so old transfers to them can be missed.
 
 ## Screenshots
