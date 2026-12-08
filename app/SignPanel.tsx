@@ -35,6 +35,8 @@ function useSolanaWallets(): Wallet[] {
 
 const short = (a: string) => `${a.slice(0, 4)}...${a.slice(-4)}`;
 
+const FRESH_S = 3 * 3600;
+
 export default function SignPanel({ payslip }: { payslip: Payslip }) {
   const wallets = useSolanaWallets();
   const c = useMemo(() => canonical(payslip), [payslip]);
@@ -107,6 +109,8 @@ export default function SignPanel({ payslip }: { payslip: Payslip }) {
     setCopied(true);
   }
 
+  // A period that ends today, or prices from the few hours before the statement was built, can still change.
+  const fresh = payslip.scan.asOf != null || payslip.rows.some((r) => Date.parse(payslip.generatedAt) / 1000 - (r.price.pointTs ?? r.time) < FRESH_S);
   const btn = "rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50";
   return (
     <section className="mb-6 rounded-xl border border-slate-200 bg-white p-4 text-sm shadow-sm">
@@ -114,6 +118,11 @@ export default function SignPanel({ payslip }: { payslip: Payslip }) {
       <p className="mb-3 text-xs text-slate-500">
         The wallet that received the payments signs a short text with the totals and a hash of every row. It is free: no transaction is sent. Your accountant gets a link that rechecks each row.
       </p>
+      {fresh && !link && (
+        <p className="mb-3 rounded bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          {payslip.scan.asOf != null ? "This period ends today. Payments that arrive later will be missing from what you sign, and" : "Some payments here are only a few hours old, and"} CoinGecko can still revise prices of the last few hours. Your accountant&apos;s check may then show a row or the coverage in red. For a statement that stays green, sign it once the period is over and its last payment is at least 3 hours old.
+        </p>
+      )}
       {tooLong != null ? (
         <p className="text-amber-700">This statement is too long for a link ({Math.round(tooLong / 1024)} KB, the limit is 16 KB). Narrow the period and sign the shorter statement.</p>
       ) : link ? (
