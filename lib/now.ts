@@ -17,10 +17,18 @@ export async function nowPricesUsd(mints: string[], budget: Budget): Promise<Map
     const part = list.slice(i, i + CHUNK);
     const j = await onchain<TokenPrice>(`/simple/networks/solana/token_price/${part.join(",")}?include_inactive_source=true`, 5 * 60_000, budget);
     const prices = j?.data?.attributes?.token_prices ?? {};
-    // Keys may come back lower-cased: match them case-insensitively.
-    const byLower = new Map(Object.entries(prices).map(([k, v]) => [k.toLowerCase(), v]));
+    // Keys may come back lower-cased. Base58 is case-sensitive, so the lower-case match is used only
+    // when the exact key is absent and no other key of the answer lower-cases to the same text.
+    const byLower = new Map<string, string | null>();
+    const clash = new Set<string>();
+    for (const [k, v] of Object.entries(prices)) {
+      const l = k.toLowerCase();
+      if (byLower.has(l)) clash.add(l);
+      byLower.set(l, v);
+    }
     for (const m of part) {
-      const v = Number(prices[m] ?? byLower.get(m.toLowerCase()));
+      const l = m.toLowerCase();
+      const v = Number(m in prices ? prices[m] : clash.has(l) ? undefined : byLower.get(l));
       if (Number.isFinite(v) && v > 0) out.set(m, v);
     }
   }

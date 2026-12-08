@@ -458,7 +458,7 @@ export default function Statement({ demo }: { demo?: Demo | null }) {
             )}
             <Total label="If sold" help="realisable" value={money(data.totals.realisable, cur)} hint={data.totals.realisableIncomplete ? `Incomplete: ${incompleteWhy(data, "no trading history", data.rows.filter((r) => r.status === "ok" && r.realisableFiat == null).length)}` : "Roughly what selling would have brought, given how much the token traded"} />
             {data.totals.now && (
-              <Total label="Worth today" help="now" value={money(data.totals.now.value, cur)} hint={`The same tokens at today's CoinGecko price, ${data.totals.now.at.slice(0, 16).replace("T", " ")} UTC${data.totals.now.complete ? "" : ", for the tokens that have a price today"}. Not part of the signed statement.`} />
+              <Total label="Worth today" help="now" value={money(data.totals.now.value, cur)} hint={`The same tokens at their CoinGecko price on ${data.totals.now.at.slice(0, 16).replace("T", " ")} UTC (a token nobody trades: its last trade)${data.totals.now.complete ? "" : data.scan.truncated ? ", for the payments this statement covers" : ", for the tokens that have a price"}. Not part of the signed statement.`} />
             )}
           </div>
 

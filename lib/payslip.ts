@@ -245,7 +245,13 @@ export async function buildPayslip(address: string, from: string, to: string, cu
     let now: Payslip["totals"]["now"] = null;
     if (ok.length) {
       try {
-        const [usd, fx] = await Promise.all([nowPricesUsd(ok.map((r) => r.mint), budget), marketRate(currency, new Date().toISOString().slice(0, 10), budget)]);
+        // At most 4 s: an optional extra must not hold the statement up (e.g. 429s on the public API).
+        const late = new Promise<null>((res) => setTimeout(() => res(null), 4000));
+        const both = Promise.all([nowPricesUsd(ok.map((r) => r.mint), budget), marketRate(currency, new Date().toISOString().slice(0, 10), budget)]);
+        both.catch(() => {}); // a late failure after the timeout must not be unhandled
+        const got = await Promise.race([both, late]);
+        if (!got) throw new Error("worth today: timeout");
+        const [usd, fx] = got;
         if (fx && usd.size) {
           for (const r of ok) {
             const p = usd.get(r.mint);
@@ -255,7 +261,8 @@ export async function buildPayslip(address: string, from: string, to: string, cu
           now = { value: kopek(priced.reduce((s, r) => s + kopek(r.nowFiat ?? 0), 0)), at: new Date().toISOString(), complete: priced.length === ok.length && !scan.truncated };
           endpoints.add(NOW_ENDPOINT);
         }
-      } catch {
+      } catch (e) {
+        if (e instanceof BudgetError && e.kind === "aborted") throw e; // the visitor cancelled
         now = null;
       }
     }
