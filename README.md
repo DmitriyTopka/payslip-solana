@@ -48,6 +48,16 @@ Privacy of logs: the app's own code never writes the wallet address to logs. In 
 - A signature shows who issued the statement and that it was not changed. It does not show where the money came from.
 - Sign a period once it is over. For a period that ends today, the page warns before signing: payments that arrive later are missing from what you sign, and CoinGecko can still revise the newest hourly prices and today's exchange rate, so the accountant's recheck could show a row or the coverage in red.
 
+### How an accountant checks it
+
+1. Open the link. No wallet, no account. The headline turns green only when the signature, every row, the totals and the coverage of the period all pass.
+2. Read the period and the two totals: at the market rate and at the official NBU rate. In UAH each row shows its NBU rate and its NBU value too, since a Ukrainian income report uses the NBU rate of the day the money came in.
+3. Open any row's time: it links to the transaction on Solscan. Compare the amount and the minute.
+4. Press "Download CSV" to move the rows into a spreadsheet, with the price route, the price point, both rates, the recheck result and the transaction link.
+5. If rows are red, read why. When only the market rate of a day differs, by under 0.1%, the page says so in an amber note: CoinGecko revised the rate of a day that was not over when the statement was signed. Ask for a statement of a closed period.
+
+We walked through `/example` this way ourselves on 8 Dec 2026. Steps 2, 4 and the note in step 5 came out of that walk-through. It is our own test, not a review by a practising accountant.
+
 ## Invoices with Solana Pay
 
 - The invoice page asks for the receiving address, an invoice number (1 to 500) and an amount in your currency. It is converted to USDC at the current CoinGecko rate (`GET /api/invoice?currency=UAH`), and the page shows the rate and its time.

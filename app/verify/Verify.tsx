@@ -37,6 +37,30 @@ const STATE = {
   fail: { cls: "text-red-700", mark: "✗" },
 } as const;
 
+// The statement as the accountant sees it, with the recheck result of each row, for a spreadsheet.
+function toCsv(c: Canon, checks: { ok: boolean; reasons: string[] }[] | null): string {
+  const q = (v: string | number | null | undefined) => {
+    // A token symbol comes from its creator: a leading = + - @ would run as a spreadsheet formula.
+    const s = v == null ? "" : /^[=+\-@\t\r]/.test(String(v)) ? `'${v}` : String(v);
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const head = ["time_utc", "token", "mint", "amount", "usd_price", "price_route", "price_point_utc", `market_rate_${c.currency}`, `market_value_${c.currency}`, "nbu_rate_UAH", "nbu_value_UAH", `if_sold_value_${c.currency}`, "invoice", "recheck", "transaction"];
+  const lines = c.rows.map((r, i) => [
+    when(r.ts), symbolOf(r), r.mint, r.amount, r.usdPrice, r.priceRoute, r.pointTs ? when(r.pointTs) : null, r.fiatRate, r.fiatValue, r.nbuRate, r.nbuValue, r.realisableValue, r.invoice ?? null,
+    !checks?.[i] ? "not rechecked" : checks[i].ok ? "matches" : checks[i].reasons.join("; "), `https://solscan.io/tx/${r.signature}`,
+  ].map(q).join(","));
+  return [head.join(","), ...lines].join("\n") + "\n";
+}
+
+function download(name: string, text: string) {
+  const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 const when = (ts: string) => new Date(Number(ts) * 1000).toISOString().slice(0, 16).replace("T", " ");
 
 
@@ -46,7 +70,7 @@ export default function Verify() {
   const [edited, setEdited] = useState<{ c: Canon; row: number } | null>(null);
   const [fresh, setFresh] = useState<RecheckReply | null>(null);
   const [result, setResult] = useState<Verdict | null>(null);
-  const [rowChecks, setRowChecks] = useState<{ ok: boolean; reasons: string[] }[] | null>(null);
+  const [rowChecks, setRowChecks] = useState<{ ok: boolean; reasons: string[]; rateOnly?: boolean }[] | null>(null);
   const [exChecks, setExChecks] = useState<{ ok: boolean; reasons: string[] }[]>([]);
   const [status, setStatus] = useState("Reading the link...");
   const [error, setError] = useState<string | null>(null);
@@ -120,6 +144,14 @@ export default function Verify() {
   }
 
   const c = shown;
+  const nbu = c != null && c.currency === "UAH" && c.totals.nbu != null;
+  const failed = rowChecks?.filter((k) => !k.ok) ?? [];
+  // The note only explains red rows: every other line of the verdict must pass, the link must be
+  // unedited, and each red row must fall on the last day of the period (a day that may not have been
+  // over at signing).
+  const rateOnly = result != null && !edited && c != null && rowChecks != null && failed.length > 0 &&
+    result.lines.every((l, i) => i === 1 || l.state === "ok") &&
+    rowChecks.every((k, i) => k.ok || (k.rateOnly && when(c.rows[i].ts).slice(0, 10) === c.to));
   return (
     <main className="mx-auto w-full max-w-5xl px-5 py-10 text-slate-800">
       <header className="mb-8 flex flex-wrap items-end justify-between gap-3 border-b border-slate-200 pb-5">
@@ -159,6 +191,12 @@ export default function Verify() {
             )}
           </section>
 
+          {rateOnly && (
+            <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              Only the market exchange rate differs, by less than 0.1%, on {failed.length === 1 ? "1 row" : `${failed.length} rows`}. Amounts, token prices and NBU rates match. CoinGecko can still revise the rate of a day that was not over when the statement was signed: ask for a statement of a closed period.
+            </div>
+          )}
+
           <div className={`mb-5 grid gap-3 text-sm ${c.totals.nbu != null ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
             <div className="rounded-xl border border-slate-200 bg-white p-4"><div className="text-xs uppercase text-slate-400">Period</div>{c.from} to {c.to}</div>
             <div className="rounded-xl border border-slate-200 bg-white p-4"><div className="text-xs uppercase text-slate-400">Market total</div>{c.currency} {fmtFiat(c.totals.market)}{c.incomplete.market ? " (marked incomplete)" : ""}</div>
@@ -174,6 +212,9 @@ export default function Verify() {
                 </>
               ) : (
                 <button type="button" className="rounded-lg border border-slate-300 px-3 py-1.5 hover:bg-slate-50" onClick={tryEdit}>Try editing a number</button>
+              )}
+              {rowChecks && !edited && (
+                <button type="button" className="rounded-lg border border-slate-300 px-3 py-1.5 hover:bg-slate-50" onClick={() => download(`payslip_${c.wallet.slice(0, 6)}_${c.from}_${c.to}.csv`, toCsv(c, rowChecks))}>Download CSV</button>
               )}
             </div>
           )}
@@ -194,6 +235,7 @@ export default function Verify() {
                     </div>
                     <div className="shrink-0 text-right font-semibold tabular-nums">{r.fiatValue != null ? `${c.currency} ${fmtFiat(r.fiatValue)}` : "not priced"}</div>
                   </div>
+                  {nbu && r.nbuValue != null && <div className="text-xs text-slate-500">NBU rate {show(r.nbuRate)}: UAH {fmtFiat(r.nbuValue)}</div>}
                   {r.invoice && <div className="text-xs text-slate-500">For invoice {r.invoice}: the payment carries this invoice&apos;s key or memo on chain.</div>}
                   {n && <div className="text-xs text-slate-400">{amountHintText(n)} Shown by this page only.</div>}
                   <div className={`mt-1 text-xs ${k && !k.ok ? "text-red-700" : "text-emerald-700"}`}>{!k ? "Rechecking..." : k.ok ? "Matches" : k.reasons.join("; ")}</div>
@@ -210,7 +252,9 @@ export default function Verify() {
                   <th className="py-3 pr-4 font-medium">Token</th>
                   <th className="py-3 pr-4 text-right font-medium">Amount</th>
                   <th className="py-3 pr-4 text-right font-medium">USD price</th>
-                  <th className="py-3 pr-4 text-right font-medium">Value, {c.currency}</th>
+                  <th className="py-3 pr-4 text-right font-medium">{nbu ? "Market, UAH" : `Value, ${c.currency}`}</th>
+                  {nbu && <th className="py-3 pr-4 text-right font-medium">NBU rate</th>}
+                  {nbu && <th className="py-3 pr-4 text-right font-medium">NBU, UAH</th>}
                   <th className="py-3 font-medium">Recheck</th>
                 </tr>
               </thead>
@@ -230,6 +274,8 @@ export default function Verify() {
                       <td className="py-2 pr-4 text-right">{show(r.amount)}</td>
                       <td className="py-2 pr-4 text-right">{r.usdPrice ? `$${fmtPrice(r.usdPrice)}` : "-"}</td>
                       <td className="py-2 pr-4 text-right">{r.fiatValue != null ? fmtFiat(r.fiatValue) : "not priced"}</td>
+                      {nbu && <td className="py-2 pr-4 text-right">{r.nbuRate != null ? show(r.nbuRate) : "-"}</td>}
+                      {nbu && <td className="py-2 pr-4 text-right">{r.nbuValue != null ? fmtFiat(r.nbuValue) : "-"}</td>}
                       <td className={`py-2 text-xs ${k && !k.ok ? "text-red-700" : "text-emerald-700"}`}>{!k ? "..." : k.ok ? "Matches" : k.reasons.join("; ")}</td>
                     </tr>
                   );

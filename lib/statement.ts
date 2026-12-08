@@ -330,7 +330,9 @@ export const KNOWN_SYMBOLS: Record<string, string> = {
 export const symbolOf = (r: { mint: string; symbol?: string | null }) =>
   KNOWN_SYMBOLS[r.mint] ?? (r.symbol && !r.symbol.endsWith("...") ? r.symbol : `${r.mint.slice(0, 4)}...${r.mint.slice(-4)}`);
 
-export type RowCheck = { ok: boolean; reasons: string[] };
+// rateOnly: the row differs only by the market exchange rate (under 0.1%), and the signed values
+// follow from the signed rate. A day's rate can still move after signing while the day is not over.
+export type RowCheck = { ok: boolean; reasons: string[]; rateOnly?: boolean };
 
 export function compareRow(link: CanonRow, fresh: FreshRow | undefined): RowCheck {
   const reasons: string[] = [];
@@ -359,6 +361,15 @@ export function compareRow(link: CanonRow, fresh: FreshRow | undefined): RowChec
     cmp("value", link.fiatValue, value(fresh.fiatRate), 0.01, fmtFiat);
     cmp("NBU value", link.nbuValue, value(fresh.nbuRate), 0.01, fmtFiat);
     cmp("if-sold value", link.realisableValue, fresh.realisableFiat == null ? null : kopek(fresh.realisableFiat), 0.01, fmtFiat);
+    const lr = Number(link.fiatRate);
+    const fr = fresh.fiatRate;
+    if (reasons.length > 0 && reasons.every((t) => /^(market rate|value|if-sold value) rechecked/.test(t)) &&
+      link.fiatRate != null && fr != null && fr > 0 && fresh.amount != null && fresh.usdPrice != null && Math.abs(lr - fr) <= 0.001 * fr) {
+      const close = (a: string | null, b: number | null) => (a == null && b == null) || (a != null && b != null && Math.abs(Number(a) - b) <= 0.01 + 1e-9);
+      const own = kopek(fresh.amount * fresh.usdPrice * lr);
+      const sold = fresh.realisableFiat == null ? null : kopek((fresh.realisableFiat * lr) / fr);
+      if (close(link.fiatValue, own) && close(link.realisableValue, sold)) return { ok: false, reasons, rateOnly: true };
+    }
   } else if (fresh.usdPrice != null && fresh.fiatRate != null && !fresh.excludedReason) {
     // Marked "not priced", which lowers the total: a price found now means the row was left out.
     reasons.push(`a price is available for this payment: $${fmtPrice(fresh.usdPrice)}`);

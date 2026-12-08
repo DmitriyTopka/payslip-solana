@@ -459,6 +459,19 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(st.verdict(offByKopek, true, checks, exNone, st.compareTotals(offByKopek), cov).headline, "Totals do not add up from the rows");
     assert.match(st.compareTotals(nbuFlag).reasons.join(";"), /nbu total is marked complete/);
   });
+  const rateMoved = (k) => fresh.rows.map((r) => ({ ...r, fiatRate: r.fiatRate * k, realisableFiat: r.realisableFiat == null ? null : r.realisableFiat * k }));
+  test("a market rate revised after signing (under 0.1%) is told apart from a changed row", () => {
+    const small = st.checkRows(c, rateMoved(1.0005))[0];
+    assert.equal(small.ok, false);
+    assert.equal(small.rateOnly, true, JSON.stringify(small));
+    assert.match(small.reasons[0], /^market rate rechecked/);
+    assert.notEqual(st.checkRows(c, rateMoved(1.01))[0].rateOnly, true);
+    assert.notEqual(st.checkRows(st.editAmount(c, 0, 100), rateMoved(1.0005))[0].rateOnly, true);
+    const forgedValue = JSON.parse(JSON.stringify(c));
+    forgedValue.rows[0].fiatValue = (Number(c.rows[0].fiatValue) + 1).toFixed(2);
+    assert.notEqual(st.checkRows(forgedValue, rateMoved(1.0005))[0].rateOnly, true);
+    assert.equal(checks[0].rateOnly, undefined);
+  });
   const edited = st.editAmount(c, 0, 100);
   const eChecks = st.checkRows(edited, fresh.rows);
   const eSigned = await st.verifyStatement(edited, sig);
