@@ -51,6 +51,7 @@ test("closing three token accounts into the wallet is a refund, not income", () 
   );
   t.meta.preBalances = [1000000000, 2039280, 2039280, 2039280];
   t.meta.postBalances = [1000000000 + 3 * 2039280 - 5000, 0, 0, 0];
+  t.meta.preTokenBalances.push({ ...t.meta.preTokenBalances[0], accountIndex: 2 }, { ...t.meta.preTokenBalances[0], accountIndex: 3 });
   assert.deepEqual(incomingFromTx(t, W), []);
 });
 test("SOL withdrawn from the wallet's own stake account is not income", () => {
@@ -82,7 +83,7 @@ test("someone else's stake withdrawn to the wallet is income", () => {
   t.meta.preTokenBalances = [];
   assert.equal(incomingFromTx(t, W).length, 1);
 });
-test("someone else's wrapped SOL account closed into the wallet: the 5 SOL inside is income, the rent is not", () => {
+test("someone else's wrapped SOL account closed into the wallet: the 5 SOL and its rent are a payment", () => {
   const t = structuredClone(fx.txs.rent_refund_on_close);
   t.meta.preBalances = [1000000000, 5e9 + 2039280];
   t.meta.postBalances = [1000000000 + 5e9 + 2039280, 0];
@@ -93,7 +94,7 @@ test("someone else's wrapped SOL account closed into the wallet: the 5 SOL insid
   t.meta.preTokenBalances[0].accountIndex = 2;
   const r = incomingFromTx(t, W);
   assert.equal(r.length, 1);
-  assert.equal(r[0].amount, 5);
+  assert.equal(r[0].amount, 5.00203928);
 });
 test("outgoing payment is not income", () => {
   assert.deepEqual(incomingFromTx(fx.txs.outgoing_usdc, W), []);

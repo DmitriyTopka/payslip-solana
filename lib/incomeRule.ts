@@ -69,11 +69,16 @@ export function incomingFromTx(tx: ParsedTx, wallet: string): IncomingTransfer[]
   // Rent returned to the wallet by closing token accounts: the closed account's lamports minus any
   // wrapped SOL it held (that SOL is a real transfer when the account was someone else's).
   let refundLamports = BigInt(0);
+  const closed = new Set<number>();
   for (const ix of allIxs(tx)) {
-    if (ixType(ix) !== "closeAccount" || ixInfo(ix).destination !== wallet) continue;
+    if (ixType(ix) !== "closeAccount" || ixInfo(ix).destination !== wallet || !ix.program?.startsWith("spl-token")) continue;
     const i = keys.indexOf(ixInfo(ix).account);
-    if (i < 0) continue;
-    const wrapped = (m.preTokenBalances ?? []).find((b) => b.accountIndex === i && b.mint === SOL_MINT);
+    if (i < 0 || closed.has(i)) continue;
+    closed.add(i);
+    // Only the wallet's own token accounts give rent back: lamports of someone else's account are a payment.
+    const bal = (m.preTokenBalances ?? []).find((b) => b.accountIndex === i);
+    if (bal?.owner !== wallet) continue;
+    const wrapped = bal.mint === SOL_MINT ? bal : undefined;
     const rent = BigInt(m.preBalances[i] ?? 0) - BigInt(wrapped?.uiTokenAmount.amount ?? "0");
     if (rent > BigInt(0)) refundLamports += rent;
   }
