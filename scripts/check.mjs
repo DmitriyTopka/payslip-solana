@@ -1520,4 +1520,33 @@ test("request budget: child calls count against the parent, abort stops work", (
   });
 }
 
+// Many visitors at once (lib/shared): one run per key, a finished answer shared, "computing" not kept.
+{
+  const { Shared } = await import("../lib/shared.ts");
+  const sh = new Shared(60_000);
+  let runs = 0;
+  let open;
+  const gate = new Promise((r) => (open = r));
+  const run = async () => {
+    runs++;
+    await gate;
+    return { status: "ready", n: runs };
+  };
+  const many = Array.from({ length: 30 }, () => sh.live("k") ?? sh.start("k", run));
+  open();
+  const got = await Promise.all(many);
+  const late = sh.result("k");
+  const expired = sh.result("k", Date.now() + 61_000);
+  sh.start("c", async () => ({ status: "computing" }));
+  await sh.live("c");
+  test("30 visitors at once start one run and share its answer; computing is not kept; it expires", () => {
+    assert.equal(runs, 1);
+    assert.ok(got.every((g) => g.n === 1));
+    assert.equal(late.n, 1);
+    assert.equal(expired, null);
+    assert.equal(sh.result("c"), null);
+    assert.equal(sh.live("c"), null);
+  });
+}
+
 console.log(`\n${passed} checks passed`);

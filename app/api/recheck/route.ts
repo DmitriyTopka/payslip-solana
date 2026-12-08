@@ -1,8 +1,12 @@
-import { admit, aborted, bad, clientIp, periodError, readLimited, safeLog } from "@/lib/guard";
-import { recheck } from "@/lib/recheck";
-import { DamagedLink, duplicateRows, MAX_INFLATED_BYTES, validatePayload, verifyStatement, type LinkPayload } from "@/lib/statement";
+import { admit, aborted, allow, bad, clientIp, periodError, readLimited, safeLog } from "@/lib/guard";
+import { recheck, type RecheckResult } from "@/lib/recheck";
+import { Shared } from "@/lib/shared";
+import { DamagedLink, duplicateRows, MAX_INFLATED_BYTES, statementHash, validatePayload, verifyStatement, type LinkPayload } from "@/lib/statement";
 
 export const maxDuration = 300;
+
+// A finished recheck of one signed statement is shared for 10 minutes (lib/shared).
+const shared = new Shared<RecheckResult>(10 * 60_000);
 
 // POST /api/recheck with the signed statement { c, sig } from the link. The signature is checked
 // here before any external call: only a statement its wallet signed is rechecked, so this is not
@@ -30,11 +34,26 @@ export async function POST(req: Request) {
   if (!(await verifyStatement(c, sig))) return bad("The signature does not match this statement, so it is not rechecked.", 403);
   const ip = clientIp(req);
   if (!ip) return bad("Could not identify the client.");
+  const reply = (result: RecheckResult) => Response.json(result, { status: result.status === "computing" ? 202 : 200 });
+  // The same signed statement opened by many people: a finished recheck is shared for a few
+  // minutes and a running one is joined. Both only cost the per-minute request limit, not a slot.
+  const key = `${await statementHash(c)}|${sig}`;
+  const cached = shared.result(key);
+  const live = cached ? null : shared.live(key);
+  if (cached || live) {
+    if (!allow(ip)) return bad("Too many rechecks in a minute. Wait a little and try again.", 429);
+    try {
+      return reply(cached ?? (await live!));
+    } catch (e) {
+      safeLog(e);
+      return bad("Could not recheck right now. Try again in a minute.", 502);
+    }
+  }
   const release = admit(ip, `recheck:${c.wallet}:${c.from}:${c.to}:${c.currency}`, "Too many rechecks in a minute. Wait a little and try again.");
   if (release instanceof Response) return release;
   try {
-    const result = await recheck(c, req.signal, ip);
-    return Response.json(result, { status: result.status === "computing" ? 202 : 200 });
+    // Not tied to this request's signal: others may join the run while it goes on.
+    return reply(await shared.start(key, () => recheck(c, undefined, ip)));
   } catch (e) {
     safeLog(e);
     if (aborted(e)) return bad("Request cancelled.", 499);
