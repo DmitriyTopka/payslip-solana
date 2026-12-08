@@ -7,6 +7,7 @@ import {
   checkCoverage, checkExcluded, checkRows, compareTotals, DAMAGED, DamagedLink, decodeLink, editAmount, fmtFiat, fmtPrice, show, symbolOf,
   verdict, verifyStatement, type Canon, type LinkPayload, type RecheckReply, type Verdict,
 } from "@/lib/statement";
+import { amountHint, amountHintText } from "@/lib/invoice";
 
 async function fetchFresh(p: LinkPayload, onProgress: (s: string) => void): Promise<RecheckReply> {
   const body = JSON.stringify(p);
@@ -185,6 +186,7 @@ export default function Verify() {
                       <td className="py-2 pr-4" title={r.mint}>
                         {symbolOf(r)}
                         {r.invoice && <div className="text-xs text-slate-500" title={INVOICE_HELP}>For invoice {r.invoice}</div>}
+                        {(() => { const n = amountHint(r.mint, r.amount, r.invoice); return n && <div className="max-w-xs text-xs text-slate-400">{amountHintText(n)} Shown by this page only.</div>; })()}
                       </td>
                       <td className="py-2 pr-4 text-right">{show(r.amount)}</td>
                       <td className="py-2 pr-4 text-right">{r.usdPrice ? `$${fmtPrice(r.usdPrice)}` : "-"}</td>

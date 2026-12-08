@@ -692,6 +692,11 @@ test("request budget: child calls count against the parent, abort stops work", (
     assert.equal(inv.invoiceTag(441.3105), 500);
     assert.equal(inv.invoiceTag(1.34), null);
     assert.equal(inv.invoiceTag(1.340501), null); // above the last invoice number
+    assert.equal(inv.amountHint(inv.USDC_MINT, 0.450001, null), 1);
+    assert.equal(inv.amountHint(inv.USDC_MINT, "0.450001", null), 1);
+    assert.equal(inv.amountHint(inv.USDC_MINT, 0.450001, "1"), null); // labelled rows get no hint
+    assert.equal(inv.amountHint("So11111111111111111111111111111111111111112", 0.450001, null), null); // USDC only
+    assert.equal(inv.amountHint(inv.USDC_MINT, 9, null), null);
     assert.equal(inv.invoiceTag(0.000001), null); // address-poisoning dust is not an invoice
     const tagged = tagTx(40_000_007).t;
     assert.deepEqual(inv.invoiceNumbers(tagged, recipientA), []); // digits alone label nothing
@@ -794,7 +799,7 @@ test("request budget: child calls count against the parent, abort stops work", (
   test("invoice status: with no transaction on the reference, the newest USDC payments are read and the tagged amount is found", () => {
     assert.equal(sByAmount.r.status, "paid");
     assert.equal(sByAmount.r.amount, 40.000007);
-    assert.ok(sByAmount.r.notes[0].startsWith("found without the reference key"), sByAmount.r.notes.join("; "));
+    assert.ok(sByAmount.r.notes[0].startsWith("Found by the exact amount asked"), sByAmount.r.notes.join("; "));
     assert.equal(sByAmountOther.r.status, "none"); // the digits name invoice 7, not 8
     assert.equal(sByAmountOther.r.complete, true);
     assert.equal(sByAmountShort.r.complete, false); // junk after the payment could hide it: never a plain "Not paid yet"

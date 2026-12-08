@@ -5,7 +5,7 @@ import { ACCOUNT_SLICE, orderTokenAccounts, parseTokenAccounts, type TokenAccoun
 import { Budget, BudgetError } from "./budget";
 import { cachedJson, cachedRpcBatch, FOREVER, maskKey, snapshotGet, snapshotSet, TooLargeError } from "./http";
 import { incomingFromTx, type ParsedTx } from "./incomeRule";
-import { invoiceNumbers, invoiceRef, invoiceStatus, paidForInvoice, USDC_DP, USDC_MINT, type InvoiceStatus } from "./invoice";
+import { invoiceNumbers, invoicesByMemo, invoiceRef, invoiceStatus, paidForInvoice, USDC_DP, USDC_MINT, type InvoiceStatus } from "./invoice";
 import { ClientBusy, JobsBusy, runWorkers, startOrJoin } from "./jobs";
 import type { IncomingTransfer } from "./types";
 
@@ -365,7 +365,8 @@ async function usdcAccountsOf(owner: string, budget: Budget): Promise<string[] |
 // reference already shows the invoice paid in full, the newest USDC transactions of the recipient
 // are read too, at most `reads` of them, and a payment of exactly the amount asked counts.
 // `complete` is false when the accounts could not be listed or hold more transactions than were read.
-export const AMOUNT_NOTE = "found without the reference key, by the memo or the exact amount asked: the wallet left the key out";
+export const MEMO_NOTE = "Found by the memo on the payment: the payer's wallet dropped the invoice key. The statement still labels this payment with the invoice.";
+export const AMOUNT_NOTE = "Found by the exact amount asked: the payer's wallet dropped the invoice key and the memo. Your signed statement lists this payment without the invoice label and notes that its last digits match.";
 export const capNote = (n: number) => `only the newest ${n} USDC payments were looked at for a payment without the reference key`;
 async function newestUsdcTxs(recipient: string, budget: Budget, lim: Limits): Promise<{ txs: ParsedTx[]; complete: boolean; capped: boolean }> {
   const accounts = await usdcAccountsOf(recipient, budget);
@@ -406,7 +407,7 @@ async function withAmountSearch(byRef: ParsedTx[], recipient: string, n: number,
   const extra = more.txs.filter((t) => !known.has(t.transaction.signatures[0]) && paidForInvoice(t, recipient, n, expected) > 0);
   // A capped window is not a full check: junk sent after the payment could push it out of view.
   const r = invoiceStatus([...byRef, ...extra], recipient, n, expected, complete && more.complete && (!more.capped || first.status !== "none"), notes);
-  if (extra.length && r.status !== "none") r.notes.unshift(AMOUNT_NOTE);
+  if (extra.length && r.status !== "none") r.notes.unshift(extra.some((t) => invoicesByMemo(t, recipient).includes(n)) ? MEMO_NOTE : AMOUNT_NOTE);
   if (more.capped && r.status !== "paid") r.notes.push(capNote(lim.reads));
   return r;
 }

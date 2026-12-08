@@ -63,6 +63,14 @@ export function invoiceTag(amount: number): number | null {
   return units >= TAG_UNITS && tail >= 1 && tail <= MAX_INVOICE ? tail : null;
 }
 
+// Unsigned hint for a USDC row without an invoice label whose last digits look like an invoice
+// number. About 1 in 20 ordinary 6-digit amounts match by chance, so it never enters the signed part.
+export function amountHint(mint: string, amount: number | string, invoice: unknown): number | null {
+  if (invoice || mint !== USDC_MINT) return null;
+  return invoiceTag(Number(amount));
+}
+export const amountHintText = (n: number) => `The last digits of the amount match invoice ${n}. This is a guess, not a record on chain, so the signed statement leaves it out.`;
+
 // "Invoice 7 ref GAKKGctX": the number and the start of this wallet's reference, so another
 // service's "Invoice 7" memo does not count.
 export const invoiceMemo = (recipient: string, n: number) => `Invoice ${n} ref ${invoiceRef(recipient, n).slice(0, 8)}`;

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import SignPanel from "./SignPanel";
 import type { Computing, Currency, Payslip, PayslipRow, PriceSource } from "@/lib/types";
+import { amountHint, amountHintText } from "@/lib/invoice";
 
 const CURRENCIES: Currency[] = ["UAH", "EUR", "NGN", "INR", "PHP"];
 const iso = (d: Date) => d.toISOString().slice(0, 10);
@@ -63,6 +64,15 @@ function SourceText({ p }: { p: PriceSource }) {
   );
 }
 
+function HintLine({ n }: { n: number | null }) {
+  if (!n) return null;
+  return (
+    <div className="mt-0.5 max-w-xs text-xs text-slate-400">
+      {amountHintText(n)} Check it on the <a className="underline underline-offset-2" href="/invoice">invoice page</a>.
+    </div>
+  );
+}
+
 function Row({ r, currency }: { r: PayslipRow; currency: Currency }) {
   return (
     <tr className="border-t border-slate-100 align-top">
@@ -93,6 +103,7 @@ function Row({ r, currency }: { r: PayslipRow; currency: Currency }) {
             r.senderLabel && <span className="text-slate-400">({r.senderLabel})</span>
           )}
         </div>
+        <HintLine n={amountHint(r.mint, r.amount, r.invoice || r.senderLabel)} />
       </td>
       <td className="py-3 pr-4 text-xs text-slate-600 max-w-xs">
         {r.status === "not_priced" ? (
