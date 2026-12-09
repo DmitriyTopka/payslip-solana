@@ -50,6 +50,8 @@ Privacy of logs: the app's own code never writes the wallet address to logs. In 
 
 ### How an accountant checks it
 
+![The accountant's page: 5 of 5 rows recomputed and match](docs/3-example-green.png)
+
 1. Open the link. No wallet, no account. The headline turns green only when the signature, every row, the totals and the coverage of the period all pass.
 2. Read the period and the two totals: at the market rate and at the official NBU rate. In UAH each row shows its NBU rate and its NBU value too, since a Ukrainian income report uses the NBU rate of the day the money came in.
 3. Open any row's time: it links to the transaction on Solscan. Compare the amount and the minute.
