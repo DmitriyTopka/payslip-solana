@@ -1,5 +1,7 @@
 # Payslip
 
+[![check](https://github.com/DmitriyTopka/payslip-solana/actions/workflows/check.yml/badge.svg)](https://github.com/DmitriyTopka/payslip-solana/actions/workflows/check.yml)
+
 **Live: https://payslip-solana.vercel.app**
 
 **Demo video (2:37): https://youtu.be/2UjqZZnRD-A**
@@ -159,6 +161,7 @@ An example of the long tail, checked on 8 Dec 2026: ZMB (`DS4QiZfkp39PsHXYCRV3Nk
 - "Worth today" is not part of the signed statement and the accountant's page does not recheck it.
 - When many people open the same signed link at once, the server rechecks it once and shares the answer for up to 10 minutes (60 seconds for a period that ends today). The same holds for a statement: one build per wallet, period and currency, shared for 5 minutes. Measured on a local production build on 8 Dec: 30 visitors from 30 addresses opening the example at once all got their answer in about 3 seconds, none was asked to wait.
 - Token accounts that were already closed are not found, so old transfers to them can be missed.
+- If the live recheck does not finish (Solana, CoinGecko or our server down), `/example` falls back to a recheck saved from production on 10 Dec (`public/example-recheck.json`) and says so in a yellow note with the time it was saved. The fallback is used only for that one example statement, matched by its hash and signature. A link you sign yourself is always rechecked live.
 
 ## Screenshots
 

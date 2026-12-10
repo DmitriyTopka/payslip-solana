@@ -1,0 +1,204 @@
+{
+ "savedAt": "2026-12-10T09:00:39.808Z",
+ "statement": "sha256:0ada9992292df634bb063c418405b789b0ca1006242890a90250b0c83ba822a9",
+ "sig": "2XZ57YdoiLVve34euBbd1rBoSupTRCrfpHddhA4MbTYqCtNJwPKHv1zX6W6NCRMcjxd68ybrNrZn8cc3pCkuc3J7",
+ "rows": [
+  {
+   "signature": "5qVwYpnkgbZMESL2KNF7PuKsnxCYmzBx1heYwKnfhTqW37Ys9ZfBH1PWf7qM85zoFhzoyHGMiSjBTHtcf3EAg4BA",
+   "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "found": true,
+   "ts": 1796631772,
+   "amount": 9,
+   "symbol": "USDC",
+   "usdPrice": 0.9997894612954715,
+   "priceRoute": "coin",
+   "pointTs": 1796630400,
+   "fiatRate": 44.992383,
+   "nbuRate": 45.1116,
+   "realisableFiat": 404.84619325772576,
+   "excludedReason": null,
+   "invoices": [],
+   "error": null
+  },
+  {
+   "signature": "5p7ZMtFbUKBUsEMXVVH1odQKCi4EegVhcpXRyeozinJgk3newty6391v4hpdcczcZfyRBjTSMmvHmWNTkS7GQMmq",
+   "mint": "So11111111111111111111111111111111111111112",
+   "found": true,
+   "ts": 1796631833,
+   "amount": 0.02,
+   "symbol": "SOL",
+   "usdPrice": 61.682658229975715,
+   "priceRoute": "coin",
+   "pointTs": 1796630400,
+   "fiatRate": 44.992383,
+   "nbuRate": 45.1116,
+   "realisableFiat": 55.50499567082339,
+   "excludedReason": null,
+   "invoices": [],
+   "error": null
+  },
+  {
+   "signature": "3Xb26F6ZGik5u19j1boB9ncQ9XmgjfnDLzoZMEyVrb1G3sy3zyQejRNswCEdiFZ11Mpow5fQd64pBuR4JSLxGPiz",
+   "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "found": true,
+   "ts": 1796729308,
+   "amount": 1.34,
+   "symbol": "USDC",
+   "usdPrice": 0.9996607163536706,
+   "priceRoute": "coin",
+   "pointTs": 1796727600,
+   "fiatRate": 45.023579,
+   "nbuRate": 45.035,
+   "realisableFiat": 60.311126336167746,
+   "excludedReason": null,
+   "invoices": [],
+   "error": null
+  },
+  {
+   "signature": "bLKGrX4kRQ54nMV2ycnR8WXTsrYWEdMkU8T54GQg5iF2pK7CBt8nbamsg9gdK21qYXHXhMD15qqdis5og7u8at5",
+   "mint": "PgFtGGquvnv2zEkjG2N2QPvBTBrafuExGYEqahRpump",
+   "found": true,
+   "ts": 1796731527,
+   "amount": 915526.029106,
+   "symbol": "BRUH",
+   "usdPrice": 0.0000023592073414191984,
+   "priceRoute": "pool",
+   "pointTs": 1796731380,
+   "fiatRate": 45.023579,
+   "nbuRate": 45.035,
+   "realisableFiat": 97.24713646370297,
+   "excludedReason": null,
+   "invoices": [],
+   "error": null
+  },
+  {
+   "signature": "yWhQz9nAnpPsnnECZEZFvmYBashTKb7NeuNWntfjMnwE2z1jSHmM1tPN1qv5VdXd7esCegVnVj4CTa8A2sr5ysg",
+   "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "found": true,
+   "ts": 1796733962,
+   "amount": 0.450001,
+   "symbol": "USDC",
+   "usdPrice": 0.9998687802717675,
+   "priceRoute": "coin",
+   "pointTs": 1796734800,
+   "fiatRate": 45.023579,
+   "nbuRate": 45.035,
+   "realisableFiat": 20.25799697586082,
+   "excludedReason": null,
+   "invoices": [],
+   "error": null
+  }
+ ],
+ "excluded": [
+  {
+   "signature": "37bZrEyy7czgQ33dLLqE1X4UJ61cVoo846Rg3TEDsanwjNysw4iKEWjT3KLj8TQKPDZ9HKbQnQQCvbkcxgXfJUFE",
+   "mint": "So11111111111111111111111111111111111111112",
+   "found": true,
+   "ts": 1796730072,
+   "amount": 0.00016556,
+   "symbol": "SOL",
+   "usdPrice": 60.29149210394936,
+   "priceRoute": "coin",
+   "pointTs": 1796731200,
+   "fiatRate": 45.023579,
+   "nbuRate": 45.035,
+   "realisableFiat": 0.4494190367364079,
+   "excludedReason": "Tiny amount: worth less than $0.01",
+   "invoices": [],
+   "error": null
+  },
+  {
+   "signature": "59aSE3mQFzoSjkC2aRK8DkvbNrboZW9dN4RMysnT1PSbeVEYcBpGVJiPpQdxcTuatPLPgzqU4Fb1D6fcD1SKyUfg",
+   "mint": "PgFtGGquvnv2zEkjG2N2QPvBTBrafuExGYEqahRpump",
+   "found": true,
+   "ts": 1796730308,
+   "amount": 332753.373828,
+   "symbol": "BRUH",
+   "usdPrice": 0.000002363177275989072,
+   "priceRoute": "pool",
+   "pointTs": 1796729820,
+   "fiatRate": 45.023579,
+   "nbuRate": 45.035,
+   "realisableFiat": 35.40452598878906,
+   "excludedReason": "Unlisted token worth under $1",
+   "invoices": [],
+   "error": null
+  },
+  {
+   "signature": "dvRVjNniaZ9co1XnoRffPDBsqynFvRJrc5NPuNKHMjGyiX5J1zQaCLCGqDQmbytPib2hCnFhjnF9AWF4HJW1qwQ",
+   "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+   "found": true,
+   "ts": 1796736767,
+   "amount": 0.01,
+   "symbol": "USDC",
+   "usdPrice": 0.9998300935155804,
+   "priceRoute": "coin",
+   "pointTs": 1796738400,
+   "fiatRate": 45.023579,
+   "nbuRate": 45.035,
+   "realisableFiat": 0.4501592920197612,
+   "excludedReason": "Tiny amount: worth less than $0.01",
+   "invoices": [],
+   "error": null
+  }
+ ],
+ "coverage": {
+  "onChain": 8,
+  "capped": false,
+  "incoming": [
+   {
+    "signature": "5qVwYpnkgbZMESL2KNF7PuKsnxCYmzBx1heYwKnfhTqW37Ys9ZfBH1PWf7qM85zoFhzoyHGMiSjBTHtcf3EAg4BA",
+    "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "ts": 1796631772
+   },
+   {
+    "signature": "5p7ZMtFbUKBUsEMXVVH1odQKCi4EegVhcpXRyeozinJgk3newty6391v4hpdcczcZfyRBjTSMmvHmWNTkS7GQMmq",
+    "mint": "So11111111111111111111111111111111111111112",
+    "ts": 1796631833
+   },
+   {
+    "signature": "3Xb26F6ZGik5u19j1boB9ncQ9XmgjfnDLzoZMEyVrb1G3sy3zyQejRNswCEdiFZ11Mpow5fQd64pBuR4JSLxGPiz",
+    "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "ts": 1796729308
+   },
+   {
+    "signature": "37bZrEyy7czgQ33dLLqE1X4UJ61cVoo846Rg3TEDsanwjNysw4iKEWjT3KLj8TQKPDZ9HKbQnQQCvbkcxgXfJUFE",
+    "mint": "So11111111111111111111111111111111111111112",
+    "ts": 1796730072
+   },
+   {
+    "signature": "59aSE3mQFzoSjkC2aRK8DkvbNrboZW9dN4RMysnT1PSbeVEYcBpGVJiPpQdxcTuatPLPgzqU4Fb1D6fcD1SKyUfg",
+    "mint": "PgFtGGquvnv2zEkjG2N2QPvBTBrafuExGYEqahRpump",
+    "ts": 1796730308
+   },
+   {
+    "signature": "bLKGrX4kRQ54nMV2ycnR8WXTsrYWEdMkU8T54GQg5iF2pK7CBt8nbamsg9gdK21qYXHXhMD15qqdis5og7u8at5",
+    "mint": "PgFtGGquvnv2zEkjG2N2QPvBTBrafuExGYEqahRpump",
+    "ts": 1796731527
+   },
+   {
+    "signature": "yWhQz9nAnpPsnnECZEZFvmYBashTKb7NeuNWntfjMnwE2z1jSHmM1tPN1qv5VdXd7esCegVnVj4CTa8A2sr5ysg",
+    "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "ts": 1796733962
+   },
+   {
+    "signature": "dvRVjNniaZ9co1XnoRffPDBsqynFvRJrc5NPuNKHMjGyiX5J1zQaCLCGqDQmbytPib2hCnFhjnF9AWF4HJW1qwQ",
+    "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+    "ts": 1796736767
+   }
+  ],
+  "times": [
+   1796736767,
+   1796733962,
+   1796731527,
+   1796730308,
+   1796730072,
+   1796729308,
+   1796631833,
+   1796631772
+  ],
+  "listedFrom": 1796083200,
+  "unread": [],
+  "reasons": []
+ }
+}

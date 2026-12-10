@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   checkCoverage, checkExcluded, checkRows, compareTotals, DAMAGED, DamagedLink, decodeLink, editAmount, fmtFiat, fmtPrice, show, symbolOf,
-  verdict, verifyStatement, type Canon, type LinkPayload, type RecheckReply, type Verdict,
+  statementHash, verdict, verifyStatement, type Canon, type LinkPayload, type RecheckReply, type Verdict,
 } from "@/lib/statement";
 import Link from "next/link";
 import { amountHint, amountHintText } from "@/lib/invoice";
@@ -27,6 +27,22 @@ async function fetchFresh(p: LinkPayload, onProgress: (s: string) => void): Prom
     } else if (Date.now() - lastMove > 90_000) throw new Error("No progress for 90 seconds. Reload the page to continue, the work done so far is kept.");
     onProgress(prog ? `Rechecking rows: ${prog.rowsChecked} of ${prog.rowsTotal}` : "Waiting for a free slot...");
     await new Promise((res) => setTimeout(res, 2500));
+  }
+}
+
+// The example's recheck as it came back from production, kept in public/example-recheck.json.
+// Used only on /example, only for the statement it was taken from, and only when the live recheck
+// fails (Solana or CoinGecko down): the page then says the result is a saved one and when it was taken.
+async function savedExample(p: LinkPayload): Promise<{ savedAt: string; reply: RecheckReply } | null> {
+  try {
+    const r = await fetch("/example-recheck.json", { cache: "no-store" });
+    if (!r.ok) return null;
+    const j = await r.json();
+    if (typeof j.savedAt !== "string" || !j.savedAt) return null; // never show a saved result unlabeled
+    if (j.sig !== p.sig || j.statement !== (await statementHash(p.c))) return null;
+    return { savedAt: j.savedAt, reply: { rows: j.rows, excluded: j.excluded ?? [], coverage: j.coverage } };
+  } catch {
+    return null;
   }
 }
 
@@ -75,6 +91,7 @@ export default function Verify() {
   const [status, setStatus] = useState("Reading the link...");
   const [error, setError] = useState<string | null>(null);
   const [example, setExample] = useState(false);
+  const [savedAt, setSavedAt] = useState<string | null>(null);
 
   // /example opens this page with ?example=1: say what the page is, for someone who did not get a link.
   useEffect(() => {
@@ -104,7 +121,15 @@ export default function Verify() {
           return;
         }
         setStatus(`Rechecking ${p.c.rows.length} rows against Solana and CoinGecko...`);
-        const f = await fetchFresh(p, (s) => live && setStatus(s));
+        let f: RecheckReply;
+        try {
+          f = await fetchFresh(p, (s) => live && setStatus(s));
+        } catch (e) {
+          const saved = new URLSearchParams(window.location.search).get("example") === "1" ? await savedExample(p) : null;
+          if (!saved) throw e;
+          f = saved.reply;
+          if (live) setSavedAt(saved.savedAt);
+        }
         if (live) setFresh(f);
       } catch (e) {
         if (live) setError(e instanceof DamagedLink ? DAMAGED : (e as Error)?.message || DAMAGED);
@@ -167,6 +192,12 @@ export default function Verify() {
           <span>Example: this is what your accountant sees when you send the link. It rechecks every row on its own, without your wallet.</span>
           <Link href="/" className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700">Make your own statement</Link>
         </div>
+      )}
+
+      {savedAt && (
+        <p className="mb-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          The live recheck did not finish just now (Solana, CoinGecko or our server did not answer). The result below is not live: it is the recheck of this example saved from production on {savedAt.slice(0, 16).replace("T", " ")} UTC. Reload the page to try the live recheck again.
+        </p>
       )}
 
       {error && <p className="rounded-lg bg-red-50 px-4 py-3 text-sm text-red-800">{error}</p>}
