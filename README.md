@@ -18,6 +18,34 @@ It does three things:
 
 **What is different.** Tax tools like Koinly or CoinTracker count a whole portfolio and ask you to trust their numbers. Payslip does one thing: income, one row per payment, and the person who checks it is a stranger with no wallet. They open a link and every row is read again from Solana and priced again from CoinGecko, including tokens that only trade in one pool, or stopped trading a year ago.
 
+## Where each judging criterion is covered
+
+| Criterion | Where to look | What you can check |
+|---|---|---|
+| Usefulness | [How an accountant checks it](#how-an-accountant-checks-it) | A freelancer paid in USDC or SOL sends one link; the accountant opens it with no wallet and sees every row rechecked. The walk-through is our own test, not a review by a practising accountant. |
+| Coingecko data at work | [How Coingecko API is used](#how-coingecko-api-is-used) | 8 endpoints. Tokens without a coin price are priced from their pool's minute candles, including pools that stopped trading; dead tokens show the date of their last trade. |
+| Execution | [Run it yourself](#run-it-yourself), the check badge above | 84 offline checks run in CI on every push to main. A fresh clone run step by step from this README on 11 Dec gave the same totals as the signed example. |
+| Solana integration | [How Solana is used](#how-solana-is-used) | Income is read from chain balances, the statement is signed with the wallet (`signMessage`, no fee), invoices are Solana Pay links with a reference key. |
+| Design and demo | [Demo video](https://youtu.be/2UjqZZnRD-A), [/example](https://payslip-solana.vercel.app/example) | One click to the accountant's page; "Try editing a number" turns a row red. |
+| Consumer track: usable without help? | [For judges](#for-judges-60-seconds) | The statement needs only a pasted address. The accountant needs no wallet and no account. |
+
+## How it works
+
+```mermaid
+flowchart LR
+  A["Wallet address, period, currency"] --> S["Statement"]
+  SOL[("Solana RPC: transactions")] --> S
+  CG[("CoinGecko: hourly prices, pool minute candles, rates")] --> S
+  S --> SIG["Wallet signs the statement, no fee"]
+  SIG --> L["Link /verify#statement"]
+  L --> V["Accountant opens it, no wallet"]
+  V --> R["Server checks the signature, then reads every row again"]
+  SOL --> R
+  CG --> R
+  R --> OK["Each row: Matches, or what differs"]
+  I["Invoice: Solana Pay QR with a reference key"] --> P["Client pays in USDC"] --> SOL
+```
+
 ## For judges (60 seconds)
 
 1. **The accountant's view, no wallet needed:** https://payslip-solana.vercel.app/example opens a statement signed by our demo wallet. The page checks the signature in your browser and sends the signed statement to our server, which reads each row again from Solana and prices it again from CoinGecko. Press "Try editing a number" to see a changed row turn red.
@@ -100,6 +128,8 @@ Paste any Solana address that receives payments, pick a period and a currency, p
 
 Offline checks of the income rule and the spam filter: `npm run check`.
 
+**A cold run of these steps, 11 Dec 2026.** We cloned the public repo into an empty folder on a Mac (Node 24) and followed this section with the `.env.local` copied from `.env.example`, so with no API keys at all. `npm install` took 7 seconds and `npm run check` passed. With `npm run dev`, the statement for our demo wallet `8YxtT7Af1LHedf1R5VB4TTksu8kKL1R9TWuc7TbqE2Yc`, 1 to 8 Dec, UAH, took 125 seconds on the public endpoints (the live site uses a Helius key, which is why it answers faster there) and gave UAH 638.17 at the market rate and 639.43 at the NBU rate: the same totals as the signed statement behind `/example`. `npm run build && npm start` then answered the same request from `.cache/` at once. Locally, `/example` and the "Try a demo wallet" link stay off until you set `DEMO_VERIFY_LINK` and `DEMO_WALLET`; paste the address above instead.
+
 ## Setup
 
 Variables in `.env.example`, all optional:
@@ -113,6 +143,7 @@ Variables in `.env.example`, all optional:
 | `SOLANA_RPC_HISTORY` | RPC for `getSignaturesForAddress`. publicnode keeps only about two days of signatures, so the default is Helius with a key, otherwise `https://api.mainnet-beta.solana.com`. Both keep full history. |
 | `SOLANA_RPC_HISTORY_ARCHIVAL` | `1` if the history RPC keeps full history. Only then an empty page counts as the real start of a wallet's history. Default: on for mainnet-beta and Helius, off for anything else. |
 | `SOLANA_RPC_TX` | RPC for transactions older than what `SOLANA_RPC` keeps. Default: Helius with a key, otherwise `https://api.mainnet-beta.solana.com`. |
+| `DEMO_VERIFY_LINK` | The `/verify#...` link of a statement the demo wallet signed. `/example` redirects to it; when it is empty, `/example` returns 404. |
 | `DEMO_WALLET` | Address behind the "Try a demo wallet" link. Hidden when empty. |
 | `PAYSLIP_LOCAL` | `1` only for running on your own machine: without a trusted client header every request counts as one local client. Without it, `npm start` refuses such requests. |
 | `TRUST_PROXY` | `1` behind your own proxy that sets `x-real-ip`. On Vercel the platform header is used and this is not needed. |
