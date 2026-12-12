@@ -4,7 +4,7 @@
 
 **Live: https://payslip-solana.vercel.app**
 
-**Demo video (2:37): https://youtu.be/2UjqZZnRD-A**
+**Demo video (2:36): https://youtu.be/2UjqZZnRD-A**
 
 Paid in crypto? Get a statement of the payments you received on Solana, in your own currency, with a source for every rate. Sign it with the same wallet and send your accountant a link that rechecks every row. Not tax advice.
 
